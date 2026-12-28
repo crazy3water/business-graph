@@ -1,0 +1,949 @@
+/**
+ * The command line of the business graph.
+ *
+ * The tool is meant to be driven by an agent, so every command can print
+ * JSON with `--json` and every command answers with the same shape. The text
+ * output is for a human reading a terminal; the JSON output is for the next
+ * step of a script.
+ */
+import { resolve } from 'node:path'
+
+import { buildCallChain, chainToSteps, collectDecisionCandidates, resolveRoute } from './analysis.js'
+import type { DecisionCandidate } from './analysis.js'
+import { CodeGraph } from './codegraph.js'
+import { exportGraph, exportPaths } from './export.js'
+import { buildGraph } from './graph.js'
+import { openDatabase } from './db.js'
+import { databasePath } from './paths.js'
+import { confirmTerm, resolveTerm, reviewCandidates, tracePaths } from './query.js'
+import type { EntryImpact, PathsResult, ReviewItem } from './query.js'
+import { buildCoverageMap } from './coverage.js'
+import { KnowledgeStore } from './store.js'
+import { GraphService } from './service.js'
+import type {
+  BindingEvidenceKind,
+  BindingMode,
+  BindingSourceKind,
+  BindingTarget,
+  RuleKind,
+} from './protocol.js'
+import { RULE_KINDS } from './protocol.js'
+import { CORE_VERSION } from './version.js'
+
+/** How the command line is run. */
+export interface CliOptions {
+  argv: string[]
+  cwd: string
+  env: NodeJS.ProcessEnv
+  stdout: (text: string) => void
+  stderr: (text: string) => void
+}
+
+/** The version of the tool, read from the one source of truth. */
+export const VERSION = CORE_VERSION
+
+/**
+ * Run the command line.
+ *
+ * @returns the exit code: 0 when the command succeeded.
+ */
+export async function runCli(options: CliOptions): Promise<number> {
+  const { argv } = options
+  const command = argv[0] && !argv[0].startsWith('-') ? argv[0] : 'help'
+  const rest = argv[0] && !argv[0].startsWith('-') ? argv.slice(1) : argv
+
+  const flags = parseFlags(rest)
+  const positional = flags.positional
+
+  try {
+    switch (command) {
+      case 'help':
+      case '--help':
+      case '-h':
+        printHelp(options)
+        return 0
+      case 'version':
+      case '--version':
+        options.stdout(`${VERSION}\n`)
+        return 0
+      case 'init':
+        return await commandInit(options, flags)
+      case 'catalog':
+        return await commandCatalog(options, flags)
+      case 'analyze':
+        return await commandAnalyze(options, flags, positional)
+      case 'resolve':
+        return await commandResolve(options, flags, positional)
+      case 'paths':
+        return await commandPaths(options, flags, positional)
+      case 'confirm':
+        return await commandConfirm(options, flags)
+      case 'review':
+        return await commandReview(options, flags)
+      case 'coverage':
+        return await commandCoverage(options, flags)
+      case 'alias':
+        return await commandAlias(options, flags, positional)
+      case 'aliases':
+        return await commandAliases(options, flags)
+      case 'bind':
+        return await commandBind(options, flags)
+      case 'bindings':
+        return await commandBindings(options, flags)
+      case 'list':
+        return await commandList(options, flags)
+      case 'export':
+        return await commandExport(options, flags, positional)
+      default:
+        options.stderr(`unknown command: ${command}\n\n`)
+        printHelp(options)
+        return 2
+    }
+  } catch (error) {
+    options.stderr(`${error instanceof Error ? error.message : String(error)}\n`)
+    return 1
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* flags                                                               */
+/* ------------------------------------------------------------------ */
+
+interface Flags {
+  positional: string[]
+  values: Map<string, string>
+  /** Every value a flag was given, in order. A flag may repeat. */
+  lists: Map<string, string[]>
+  switches: Set<string>
+}
+
+function parseFlags(argv: string[]): Flags {
+  const positional: string[] = []
+  const values = new Map<string, string>()
+  const lists = new Map<string, string[]>()
+  const switches = new Set<string>()
+
+  const remember = (name: string, value: string): void => {
+    values.set(name, value)
+    const list = lists.get(name) ?? []
+    list.push(value)
+    lists.set(name, list)
+  }
+
+  for (let index = 0; index < argv.length; index += 1) {
+    const token = argv[index]
+    if (!token.startsWith('--')) {
+      positional.push(token)
+      continue
+    }
+    const body = token.slice(2)
+    const equals = body.indexOf('=')
+    if (equals >= 0) {
+      remember(body.slice(0, equals), body.slice(equals + 1))
+      continue
+    }
+    const next = argv[index + 1]
+    if (next && !next.startsWith('--')) {
+      remember(body, next)
+      index += 1
+    } else {
+      switches.add(body)
+    }
+  }
+
+  return { positional, values, lists, switches }
+}
+
+/** Every value a flag was given, in order. */
+function flagList(flags: Flags, name: string): string[] | undefined {
+  const list = flags.lists.get(name)
+  return list && list.length > 0 ? list : undefined
+}
+
+function flagString(flags: Flags, name: string): string | undefined {
+  const value = flags.values.get(name)
+  return value && value.trim() ? value.trim() : undefined
+}
+
+function flagNumber(flags: Flags, name: string): number | undefined {
+  const value = flagString(flags, name)
+  if (!value) return undefined
+  const parsed = Number.parseInt(value, 10)
+  return Number.isFinite(parsed) ? parsed : undefined
+}
+
+function flagSwitch(flags: Flags, name: string): boolean {
+  return flags.switches.has(name) || flags.values.get(name) === 'true'
+}
+
+/* ------------------------------------------------------------------ */
+/* context                                                             */
+/* ------------------------------------------------------------------ */
+
+interface Context {
+  store: KnowledgeStore
+  codeGraph: CodeGraph
+  database: ReturnType<typeof openDatabase>
+  home: string | undefined
+  project: string | undefined
+  json: boolean
+}
+
+function openContext(options: CliOptions, flags: Flags): Context {
+  const home = flagString(flags, 'home')
+  const path = databasePath(home, options.env)
+  const database = openDatabase({ path })
+  const store = new KnowledgeStore(database.db)
+  const codeGraph = new CodeGraph({
+    logger: { warn: (message) => options.stderr(`${message}\n`) },
+  })
+  return {
+    store,
+    codeGraph,
+    database,
+    home,
+    project: flagString(flags, 'project'),
+    json: flagSwitch(flags, 'json'),
+  }
+}
+
+function emit(context: Context, options: CliOptions, text: string, data: unknown): void {
+  if (context.json) options.stdout(`${JSON.stringify(data, null, 2)}\n`)
+  else options.stdout(`${text}\n`)
+}
+
+/**
+ * Which repository a command is about.
+ *
+ * `--project` wins. Otherwise the project that was used last wins — the
+ * store keeps them newest first — so that `business-graph catalog` keeps
+ * talking about the same repository the user registered, instead of the
+ * directory they happen to be standing in.
+ */
+function resolveRoot(context: Context, options: CliOptions): string {
+  const given = context.project?.trim()
+  if (given) return resolve(given)
+  const projects = context.store.listProjects()
+  if (projects.length > 0) return resolve(projects[0].rootPath)
+  return resolve(options.cwd)
+}
+
+/* ------------------------------------------------------------------ */
+/* commands                                                            */
+/* ------------------------------------------------------------------ */
+
+async function commandInit(options: CliOptions, flags: Flags): Promise<number> {
+  const context = openContext(options, flags)
+  try {
+    const root = resolveRoot(context, options)
+    const status = await context.codeGraph.status(root)
+    const project = context.store.upsertProject({
+      rootPath: root,
+      routeCount: status.routeCount ?? 0,
+      framework: status.languages?.join('/') ?? '',
+    })
+    emit(
+      context,
+      options,
+      `registered ${project.name} (${project.rootPath}) with ${project.routeCount} routes`,
+      project,
+    )
+    if (!status.initialized) {
+      options.stderr(
+        `note: ${root} has no CodeGraph index. Run \`codegraph init ${root}\` — the tool reads the index, it does not build one.\n`,
+      )
+    }
+    return 0
+  } finally {
+    context.database.close()
+  }
+}
+
+async function commandCatalog(options: CliOptions, flags: Flags): Promise<number> {
+  const context = openContext(options, flags)
+  try {
+    const root = resolveRoot(context, options)
+    const status = await context.codeGraph.status(root)
+    if (!status.initialized) {
+      options.stderr(
+        `${root} has no CodeGraph index. Run \`codegraph init ${root}\` first.\n`,
+      )
+      return 1
+    }
+    const routes = await context.codeGraph.routes(root)
+    const method = flagString(flags, 'method')?.toUpperCase()
+    const contains = flagString(flags, 'contains')?.toLowerCase()
+    const limit = flagNumber(flags, 'limit') ?? 40
+
+    const filtered = routes.filter((route) => {
+      if (method && route.method !== method) return false
+      if (contains && !route.path.toLowerCase().includes(contains) && !route.file.toLowerCase().includes(contains)) {
+        return false
+      }
+      return true
+    })
+
+    const lines = filtered
+      .slice(0, limit)
+      .map((route) => `${route.method.padEnd(6)} ${route.path}\n         ${route.file}:${route.line}`)
+    emit(
+      context,
+      options,
+      `${filtered.length} routes\n\n${lines.join('\n')}`,
+      filtered.slice(0, limit),
+    )
+    return 0
+  } finally {
+    context.database.close()
+  }
+}
+
+async function commandAnalyze(
+  options: CliOptions,
+  flags: Flags,
+  positional: string[],
+): Promise<number> {
+  const context = openContext(options, flags)
+  try {
+    const method = (positional[0] ?? '').toUpperCase()
+    const path = positional[1] ?? ''
+    if (!method || !path) throw new Error('usage: business-graph analyze <METHOD> <PATH>')
+
+    const root = resolveRoot(context, options)
+    const status = await context.codeGraph.status(root)
+    if (!status.initialized) {
+      throw new Error(`${root} has no CodeGraph index. Run \`codegraph init ${root}\` first.`)
+    }
+
+    const routes = await context.codeGraph.routes(root)
+    const resolution = resolveRoute(routes, method, path)
+    if (!resolution) throw new Error(`no route matches ${method} ${path} in ${root}`)
+
+    const chainNodes = await buildCallChain(context.codeGraph, root, resolution.route, {
+      maxDepth: flagNumber(flags, 'depth') ?? 3,
+    })
+    const chain = chainToSteps(chainNodes)
+    const files = [...new Set([resolution.route.file, ...chain.map((step) => step.file)])]
+    const candidates = collectDecisionCandidates(root, files, {
+      maxTotal: flagNumber(flags, 'candidates') ?? 60,
+    })
+
+    const project = context.store.upsertProject({
+      rootPath: root,
+      routeCount: status.routeCount ?? 0,
+      framework: status.languages?.join('/') ?? '',
+    })
+
+    // The entry is recorded even when nothing was known about it before: the
+    // chain is the first thing a change has to travel through.
+    const existing = context.store.getProfileByRoute(project.id, method, resolution.route.path)
+    const saved = context.store.saveProfile({
+      projectId: project.id,
+      method,
+      path: resolution.route.path,
+      title: flagString(flags, 'title') ?? existing?.title ?? '',
+      summary: flagString(flags, 'summary') ?? existing?.summary ?? '',
+      product: flagString(flags, 'product') ?? existing?.product ?? '',
+      tags: existing?.tags ?? [],
+      status: existing?.status ?? 'draft',
+      rules: existing?.rules ?? [],
+      chain,
+      candidates,
+      dependencies: existing?.dependencies ?? [],
+      dataContract: existing?.dataContract ?? {},
+      coverage: existing?.coverage,
+      sourceRefs: existing?.sourceRefs ?? [],
+    })
+
+    const payload = {
+      entry: {
+        method: saved.method,
+        path: saved.path,
+        file: resolution.route.file,
+        line: resolution.route.line,
+        match: resolution.match,
+      },
+      chain,
+      candidates,
+    }
+
+    const lines = [
+      `${method} ${resolution.route.path}  →  ${resolution.route.file}:${resolution.route.line}`,
+      '',
+      `调用链 (${chain.length})`,
+      ...chain.map(
+        (step, index) =>
+          `${index + 1}. ${step.symbol}  ${step.file}:${step.line}  [${step.role}]`,
+      ),
+      '',
+      `决策点 (${candidates.length})`,
+      ...candidates
+        .slice(0, flagNumber(flags, 'candidates') ?? 60)
+        .map(
+          (candidate) =>
+            `${candidate.file}:${candidate.line}  [${candidate.kind}] ${candidate.condition}  (${candidate.importance.toFixed(2)})`,
+        ),
+      '',
+      `下一步：用 business-graph confirm --method ${method} --path ${resolution.route.path} --decision <file:line> --title <规则名> --statement <规则说明> --kind <${RULE_KINDS.join('|')}> 沉淀规则`,
+    ]
+
+    emit(context, options, lines.join('\n'), payload)
+    return 0
+  } finally {
+    context.database.close()
+  }
+}
+
+async function commandResolve(
+  options: CliOptions,
+  flags: Flags,
+  positional: string[],
+): Promise<number> {
+  const context = openContext(options, flags)
+  try {
+    const term = positional.join(' ').trim()
+    if (!term) throw new Error('usage: business-graph resolve <term>')
+    const result = resolveTerm(context.store, term, {
+      projectRoot: resolveRoot(context, options),
+      limit: flagNumber(flags, 'limit') ?? 20,
+    })
+
+    const lines = [
+      `${result.matches.length} matches for "${term}"`,
+      '',
+      ...result.matches.map(
+        (match) =>
+          `${String(match.score).padStart(3)}  [${match.via}] ${match.kind.padEnd(10)} ${match.label}${
+            match.file ? `  ${match.file}${match.line ? `:${match.line}` : ''}` : ''
+          }`,
+      ),
+      ...(result.entries.length
+        ? ['', '入口:', ...result.entries.map((entry) => `  ${entry.method} ${entry.path} — ${entry.title}`)]
+        : []),
+    ]
+    emit(context, options, lines.join('\n'), result)
+    return result.matches.length > 0 ? 0 : 1
+  } finally {
+    context.database.close()
+  }
+}
+
+async function commandPaths(
+  options: CliOptions,
+  flags: Flags,
+  positional: string[],
+): Promise<number> {
+  const context = openContext(options, flags)
+  try {
+    const term = positional.join(' ').trim()
+    if (!term) throw new Error('usage: business-graph paths <term>')
+    const result = await tracePaths(context.store, context.codeGraph, term, {
+      projectRoot: resolveRoot(context, options),
+      includeCode: !flagSwitch(flags, 'no-code'),
+      depth: flagNumber(flags, 'depth') ?? 3,
+    })
+
+    const lines: string[] = [`变更影响：${term}`, '']
+    for (const entry of result.entries) {
+      lines.push(...renderImpact(entry))
+      lines.push('')
+    }
+    for (const warning of result.warnings) lines.push(`! ${warning}`)
+    emit(context, options, lines.join('\n'), result)
+    return result.entries.length > 0 ? 0 : 1
+  } finally {
+    context.database.close()
+  }
+}
+
+function renderImpact(entry: EntryImpact): string[] {
+  const lines = [
+    `${entry.method} ${entry.path} — ${entry.title}`,
+    `  工作量: ${entry.effort.level}（文件 ${entry.effort.files} · 符号 ${entry.effort.symbols} · 未沉淀决策 ${entry.effort.uncoveredDecisions} · 已知规则 ${entry.effort.knownRules}）`,
+    '',
+    `  已沉淀规则 (${entry.affectedRules.length})`,
+  ]
+  for (const rule of entry.affectedRules) {
+    lines.push(
+      `    - [${rule.kind}] ${rule.title}: ${rule.statement || '(无说明)'}`,
+    )
+    lines.push(
+      `      ${rule.evidence.map((point) => `${point.file}:${point.line}`).join(', ') || '(未定位)'} ${rule.inPath ? '· 在路径内' : ''}`,
+    )
+  }
+  lines.push('', `  决策点 (${entry.decisionPoints.length})`)
+  for (const point of entry.decisionPoints.slice(0, 30)) {
+    lines.push(
+      `    - ${point.file}:${point.line} [${point.kind}] ${point.condition || point.text} ${
+        point.coveredBy ? `· 已有规则: ${point.coveredBy.title}` : '· 未沉淀'
+      }`,
+    )
+  }
+  if (entry.gaps.length > 0) {
+    lines.push('', '  知识缺口')
+    for (const gap of entry.gaps) lines.push(`    - [${gap.kind}] ${gap.message} → ${gap.action}`)
+  }
+  return lines
+}
+
+async function commandConfirm(options: CliOptions, flags: Flags): Promise<number> {
+  const context = openContext(options, flags)
+  try {
+    const method = flagString(flags, 'method')
+    const path = flagString(flags, 'path')
+    const decision = flagString(flags, 'decision')
+    const title = flagString(flags, 'title')
+    const statement = flagString(flags, 'statement') ?? ''
+    const kind = (flagString(flags, 'kind') ?? 'other') as RuleKind
+    if (!method || !path || !decision || !title) {
+      throw new Error(
+        'usage: business-graph confirm --method <M> --path <P> --decision <file:line> --title <规则名> --statement <规则说明> --kind <kind>',
+      )
+    }
+    if (!(RULE_KINDS as readonly string[]).includes(kind)) {
+      throw new Error(`unknown rule kind: ${kind}. Use one of ${RULE_KINDS.join(', ')}.`)
+    }
+
+    const result = confirmTerm(context.store, {
+      method,
+      path,
+      decision,
+      title,
+      statement,
+      kind,
+      ruleId: flagString(flags, 'rule-id'),
+      projectRoot: resolveRoot(context, options),
+    })
+
+    const lines = [
+      `confirmed: ${result.rule.title}`,
+      `  ${result.rule.kind}  ${result.rule.statement}`,
+      `  at ${result.rule.evidence.map((point) => `${point.file}:${point.line}`).join(', ')}`,
+      ...(result.replacedRuleId ? [`  replaced rule ${result.replacedRuleId}`] : []),
+      ...result.warnings.map((warning) => `! ${warning}`),
+    ]
+    emit(context, options, lines.join('\n'), result)
+    return 0
+  } finally {
+    context.database.close()
+  }
+}
+
+/**
+ * Review a batch of decision points in one round.
+ *
+ * Confirming a point writes a rule; dismissing it remembers that somebody
+ * looked at the line and found no product knowledge there. Either way the
+ * point stops being noise in the next round.
+ */
+async function commandReview(options: CliOptions, flags: Flags): Promise<number> {
+  const context = openContext(options, flags)
+  try {
+    const method = flagString(flags, 'method')
+    const path = flagString(flags, 'path')
+    if (!method || !path) {
+      throw new Error(
+        'usage: business-graph review --method <M> --path <P> --items <json array>',
+      )
+    }
+
+    const raw = flagList(flags, 'items') ?? []
+    if (!raw.length) {
+      throw new Error(
+        'a review needs at least one item: --items \'[{"decision":"app/api.py:42","action":"confirm","title":"...","statement":"...","kind":"business"}]\'',
+      )
+    }
+
+    const items: ReviewItem[] = []
+    for (const chunk of raw) {
+      let parsed: unknown
+      try {
+        parsed = JSON.parse(chunk)
+      } catch {
+        throw new Error(`the items are not valid JSON: ${chunk}`)
+      }
+      const list = Array.isArray(parsed) ? parsed : [parsed]
+      for (const entry of list) {
+        items.push(toReviewItem(entry))
+      }
+    }
+
+    const result = reviewCandidates(context.store, {
+      method,
+      path,
+      items,
+      projectRoot: resolveRoot(context, options),
+      actor: flagString(flags, 'actor'),
+    })
+
+    const lines = [
+      `reviewed ${result.items.length} points: ${result.confirmed} confirmed, ${result.dismissed} dismissed, ${result.failed} failed`,
+      '',
+      ...result.items.map((item) =>
+        item.ok
+          ? `  ✓ ${item.action.padEnd(7)} ${item.decision}${item.ruleTitle ? ` — ${item.ruleTitle}` : ''}`
+          : `  ✗ ${item.action.padEnd(7)} ${item.decision} — ${item.error}`,
+      ),
+      ...(result.warnings.length ? ['', ...result.warnings.map((warning) => `! ${warning}`)] : []),
+    ]
+    emit(context, options, lines.join('\n'), result)
+    return result.failed > 0 ? 1 : 0
+  } finally {
+    context.database.close()
+  }
+}
+
+/**
+ * Read one reviewed item out of its JSON shape.
+ */
+function toReviewItem(value: unknown): ReviewItem {
+  const item = (value ?? {}) as Record<string, unknown>
+  const decision = typeof item.decision === 'string' ? item.decision.trim() : ''
+  if (!decision) throw new Error('a review item needs a decision, written as `file:line`')
+  const action = item.action === 'dismiss' ? 'dismiss' : 'confirm'
+  const kind = typeof item.kind === 'string' ? (item.kind as RuleKind) : undefined
+  if (kind && !(RULE_KINDS as readonly string[]).includes(kind)) {
+    throw new Error(`unknown rule kind: ${kind}. Use one of ${RULE_KINDS.join(', ')}.`)
+  }
+  return {
+    decision,
+    action,
+    title: typeof item.title === 'string' ? item.title : undefined,
+    statement: typeof item.statement === 'string' ? item.statement : undefined,
+    kind,
+    ruleId: typeof item.ruleId === 'string' ? item.ruleId : undefined,
+    reason: typeof item.reason === 'string' ? item.reason : undefined,
+  }
+}
+
+/**
+ * Show what part of the product nobody has explained yet.
+ *
+ * This is not code coverage: it says which part of the business a person has
+ * described, so the next handover round knows where to start.
+ */
+async function commandCoverage(options: CliOptions, flags: Flags): Promise<number> {
+  const context = openContext(options, flags)
+  try {
+    const root = resolveRoot(context, options)
+    const project = context.store.getProjectByPath(root)
+    if (!project) {
+      throw new Error(`${root} is not registered yet — run \`business-graph init\` first.`)
+    }
+
+    // The routes of the repository are the other half of the map: a route
+    // nobody analysed is blank, and a blank row is a work item.
+    let routes: { method: string; path: string }[] = []
+    const status = await context.codeGraph.status(root)
+    if (status.initialized) {
+      try {
+        routes = (await context.codeGraph.routes(root)).map((route) => ({
+          method: route.method,
+          path: route.path,
+        }))
+      } catch {
+        routes = []
+      }
+    } else {
+      options.stderr(
+        `note: ${root} has no CodeGraph index, so the map shows only the entries you already analysed.\n`,
+      )
+    }
+
+    const map = buildCoverageMap(context.store, {
+      projectId: project.id,
+      routes,
+      limit: flagNumber(flags, 'limit') ?? 200,
+      includeBlank: !flagSwitch(flags, 'no-blank'),
+    })
+
+    const lines = [
+      `knowledge coverage — ${map.project.name}`,
+      '',
+      ...map.dimensions.map(
+        (dimension) =>
+          `  ${dimension.label.padEnd(12)} ${String(dimension.covered).padStart(4)}/${String(dimension.total).padEnd(4)} ${(dimension.ratio * 100).toFixed(0).padStart(3)}%  ${dimension.hint}`,
+      ),
+      '',
+      ...map.rows.map((row) => {
+        const state = row.state === 'blank' ? '·' : row.state === 'confirmed' ? '✓' : '○'
+        const title = row.title || '(未命名)'
+        const gaps = row.gaps.length ? `  [${row.gaps.join(', ')}]` : ''
+        return `  ${state} ${row.method.padEnd(6)} ${row.path}  — ${title}  (规则 ${row.rules}, 决策 ${row.decisions.confirmed}/${row.decisions.total})${gaps}`
+      }),
+      ...(map.warnings.length
+        ? ['', ...map.warnings.map((warning) => `! ${warning.text}`)]
+        : []),
+    ]
+    emit(context, options, lines.join('\n'), map)
+    return 0
+  } finally {
+    context.database.close()
+  }
+}
+
+/**
+ * Record one data-driven relation.
+ *
+ * This is the command an agent runs when the static analysis stops: it has
+ * found the place where the code reads a configuration and hands the control
+ * to whatever the configuration names, and it needs somebody with access to
+ * that data — a database, a file, or a person — to say what it holds.
+ */
+async function commandBind(options: CliOptions, flags: Flags): Promise<number> {
+  const context = openContext(options, flags)
+  try {
+    const method = flagString(flags, 'method')
+    const path = flagString(flags, 'path')
+    const siteFile = flagString(flags, 'file')
+    const siteLine = Number.parseInt(flagString(flags, 'line') ?? '0', 10)
+    const sourceKind = flagString(flags, 'source-kind') ?? 'table'
+    const sourceName = flagString(flags, 'source')
+    if (!siteFile || !sourceName) {
+      throw new Error(
+        'usage: business-graph bind --file <file> --line <n> --source <name> [--source-kind table|file|config|api|human] [--method <M> --path <P>] [--mode dispatch|read|write] [--site-symbol <name>] [--target <file:line[:symbol]> ...] [--evidence <text>] [--evidence-kind query|human|doc|inference] [--status candidate|confirmed]',
+      )
+    }
+
+    const targets = (flagList(flags, 'target') ?? []).map(parseTarget)
+    const evidence = flagList(flags, 'evidence')?.map((detail) => ({
+      kind: (flagString(flags, 'evidence-kind') ?? 'query') as BindingEvidenceKind,
+      detail,
+      at: new Date().toISOString(),
+    })) ?? []
+
+    const root = resolveRoot(context, options)
+    const service = new GraphService({
+      store: context.store,
+      codeGraph: context.codeGraph,
+      defaultProjectRoot: root,
+    })
+
+    const result = service.bind(root, {
+      method,
+      path,
+      mode: (flagString(flags, 'mode') ?? 'dispatch') as BindingMode,
+      site: {
+        file: siteFile,
+        line: Number.isFinite(siteLine) ? siteLine : 0,
+        symbol: flagString(flags, 'site-symbol'),
+      },
+      source: {
+        kind: sourceKind as BindingSourceKind,
+        name: sourceName,
+        detail: flagString(flags, 'source-detail'),
+      },
+      targets,
+      evidence,
+      status: (flagString(flags, 'status') ?? 'candidate') as 'candidate' | 'confirmed',
+    })
+
+    const lines = [
+      `bound: ${result.binding.source.kind} ${result.binding.source.name} -> ${result.binding.site.file}:${result.binding.site.line}`,
+      `  entry: ${result.binding.method || '(none)'} ${result.binding.path}`.trim(),
+      `  mode:  ${result.binding.mode}`,
+      `  implementations: ${result.binding.targets.map((target) => `${target.file}:${target.line}`).join(', ') || '(none yet)'}`,
+      `  status: ${result.binding.status}`,
+      ...result.warnings.map((warning) => `! ${warning}`),
+    ]
+    emit(context, options, lines.join('\n'), result)
+    return 0
+  } finally {
+    context.database.close()
+  }
+}
+
+/** List the recorded runtime bindings. */
+async function commandBindings(options: CliOptions, flags: Flags): Promise<number> {
+  const context = openContext(options, flags)
+  try {
+    const root = resolveRoot(context, options)
+    const service = new GraphService({
+      store: context.store,
+      codeGraph: context.codeGraph,
+      defaultProjectRoot: root,
+    })
+    const bindings = service.listBindings(root, {
+      method: flagString(flags, 'method'),
+      path: flagString(flags, 'path'),
+      sourceName: flagString(flags, 'source'),
+    })
+    const lines = bindings.map((binding) => {
+      const head = `${binding.method || '-'} ${binding.path}`.trim()
+      const targets = binding.targets
+        .map((target) => `${target.file}:${target.line}`)
+        .join(', ')
+      return [
+        `${head}  [${binding.mode}]  ${binding.source.kind} ${binding.source.name}`,
+        `  site: ${binding.site.file}:${binding.site.line}`,
+        targets ? `  implementations: ${targets}` : '',
+        `  status: ${binding.status}`,
+      ]
+        .filter(Boolean)
+        .join('\n')
+    })
+    emit(context, options, lines.join('\n\n') || 'no runtime binding recorded yet', bindings)
+    return 0
+  } finally {
+    context.database.close()
+  }
+}
+
+/**
+ * Read one `--target file:line` or `--target file:line:symbol`.
+ */
+function parseTarget(value: string): BindingTarget {
+  const parts = value.split(':')
+  if (parts.length < 2) throw new Error(`a target needs a file and a line: ${value}`)
+  const line = Number.parseInt(parts[1], 10)
+  if (!Number.isFinite(line) || line < 1) {
+    throw new Error(`a target needs a line number: ${value}`)
+  }
+  return {
+    file: parts[0],
+    line,
+    symbol: parts.length > 2 ? parts.slice(2).join(':') : undefined,
+  }
+}
+
+async function commandAlias(
+  options: CliOptions,
+  flags: Flags,
+  positional: string[],
+): Promise<number> {
+  const context = openContext(options, flags)
+  try {
+    const term = positional.join(' ').trim()
+    const target = flagString(flags, 'target')
+    if (!term || !target) {
+      throw new Error(
+        'usage: business-graph alias <term> --target <node id> [--kind entry|capability|rule|decision|symbol] [--label <text>] [--note <text>]',
+      )
+    }
+    const alias = context.store.saveAlias({
+      projectId: context.project ?? '',
+      term,
+      targetId: target,
+      targetKind: flagString(flags, 'kind') ?? 'entry',
+      label: flagString(flags, 'label') ?? '',
+      note: flagString(flags, 'note') ?? '',
+    })
+    emit(context, options, `alias saved: ${alias.term} → ${alias.targetId}`, alias)
+    return 0
+  } finally {
+    context.database.close()
+  }
+}
+
+async function commandAliases(options: CliOptions, flags: Flags): Promise<number> {
+  const context = openContext(options, flags)
+  try {
+    const aliases = context.store.listAliases(context.project)
+    const lines = aliases.map(
+      (alias) => `${alias.term}  →  [${alias.targetKind}] ${alias.targetId}`,
+    )
+    emit(context, options, lines.join('\n') || 'no aliases yet', aliases)
+    return 0
+  } finally {
+    context.database.close()
+  }
+}
+
+async function commandList(options: CliOptions, flags: Flags): Promise<number> {
+  const context = openContext(options, flags)
+  try {
+    const project = context.store.getProjectByPath(resolveRoot(context, options))
+    const { profiles, total } = project
+      ? context.store.queryProfiles({ projectId: project.id, limit: flagNumber(flags, 'limit') ?? 50 })
+      : { profiles: [], total: 0 }
+    const lines = profiles.map(
+      (profile) =>
+        `${profile.status === 'confirmed' ? '✓' : '·'} ${profile.method.padEnd(6)} ${profile.path}  — ${profile.title || '(无标题)'}  [${profile.ruleCount} rules]`,
+    )
+    emit(context, options, `${total} entries\n\n${lines.join('\n')}`, profiles)
+    return 0
+  } finally {
+    context.database.close()
+  }
+}
+
+async function commandExport(
+  options: CliOptions,
+  flags: Flags,
+  positional: string[],
+): Promise<number> {
+  const context = openContext(options, flags)
+  try {
+    const outDir = resolve(flagString(flags, 'out') ?? positional[0] ?? 'business-graph-export')
+    const { graph, warnings } = buildGraph(context.store, { projectRoot: context.project })
+
+    const graphResult = exportGraph(graph, { outDir, title: flagString(flags, 'title') })
+    const files = [...graphResult.files]
+
+    const term = flagString(flags, 'term')
+    if (term) {
+      const paths: PathsResult = await tracePaths(context.store, context.codeGraph, term, {
+        projectRoot: resolveRoot(context, options),
+      })
+      const pathsResult = exportPaths([paths], { outDir })
+      files.push(...pathsResult.files)
+    }
+
+    const lines = [
+      `exported to ${outDir}`,
+      ...files.map((file) => `  ${file.kind.padEnd(8)} ${file.path} (${file.bytes} bytes)`),
+      ...warnings.map((warning) => `! ${warning}`),
+    ]
+    emit(context, options, lines.join('\n'), { outDir, files })
+    return 0
+  } finally {
+    context.database.close()
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* help                                                                */
+/* ------------------------------------------------------------------ */
+
+function printHelp(options: CliOptions): void {
+  options.stdout(
+    [
+      `business-graph ${VERSION} — 把产品知识绑到代码上`,
+      '',
+      '用法：',
+      '  business-graph <command> [options]',
+      '',
+      '命令：',
+      '  init [--project <path>]              登记仓库，读取 CodeGraph 索引',
+      '  catalog [--method M] [--contains s]  列出仓库里的入口',
+      '  analyze <METHOD> <PATH>              分析一个入口：调用链 + 决策点',
+      '  resolve <term>                       这个词指的是产品的哪一块',
+      '  paths <term>                         改动这个词会碰到什么',
+      '  confirm --method M --path P \\',
+      '         --decision <file:line> \\',
+      '         --title <规则名> --statement <规则说明> --kind <kind>',
+      '                                        把一个决策点沉淀成产品规则',
+      '  review --method M --path P --items <json>',
+      '                                        批量评审决策点：确认成规则，或标记为无关',
+      '  coverage [--limit <n>]                知识覆盖率地图：还有什么没人讲清楚',
+      '  alias <term> --target <node id>      给节点起一个业务名字',
+      '  aliases                              列出业务名字',
+      '  bind --file <file> --line <n> \\',
+      '       --source <name> [--source-kind table|file|config|api|human] \\',
+      '       [--method M --path P] [--mode dispatch|read|write] \\',
+      '       [--target <file:line[:symbol]> ...] [--evidence <text>]',
+      '                                       记录一处「由数据决定」的装配关系',
+      '  bindings                             列出运行时绑定',
+      '  list                                 列出已知入口',
+      '  export [--out <dir>] [--term <term>] 导出 index.html / graph.json / paths.md',
+      '',
+      '全局选项：',
+      '  --home <dir>        数据目录（默认 ~/.business-graph，或 $BUSINESS_GRAPH_HOME）',
+      '  --project <path>    仓库路径',
+      '  --json              以 JSON 输出',
+      '',
+      `规则类型：${RULE_KINDS.join(' / ')}`,
+      '',
+    ].join('\n'),
+  )
+}

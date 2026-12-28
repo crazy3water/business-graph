@@ -1,0 +1,66 @@
+{
+  "name": "business-graph",
+  "version": "0.1.0",
+  "description": "Bind product knowledge to code: a graph of entries, rules, decisions and symbols, so that a change can be traced before it is written.",
+  "type": "module",
+  "license": "MIT",
+  "engines": {
+    "node": ">=22.5.0"
+  },
+  "bin": {
+    "business-graph": "./bin/business-graph.js"
+  },
+  "main": "./lib/index.js",
+  "types": "./lib/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./lib/index.d.ts",
+      "default": "./lib/index.js"
+    },
+    "./model": {
+      "types": "./lib/model.d.ts",
+      "default": "./lib/model.js"
+    },
+    "./html": {
+      "types": "./lib/html.d.ts",
+      "default": "./lib/html.js"
+    }
+  },
+  "files": [
+    "bin",
+    "lib",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc -p tsconfig.json",
+    "test": "node --test test/*.test.mjs",
+    "prepare": "npm run build",
+    "prepack": "npm run build"
+  },
+  "keywords": [
+    "codegraph",
+    "business-graph",
+    "product-knowledge",
+    "requirements"
+  ],
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "typescript": "^5.6.0"
+  },
+  "publishConfig": {
+    "access": "public",
+    "registry": "https://registry.npmjs.org/"
+  },
+  "author": "crazy3water",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/crazy3water/business-graph.git",
+    "directory": "."
+  },
+  "bugs": {
+    "url": "https://github.com/crazy3water/business-graph/issues"
+  },
+  "homepage": "https://github.com/crazy3water/business-graph#readme"
+}

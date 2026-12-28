@@ -1,0 +1,841 @@
+/**
+ * The service facade.
+ *
+ * Both the model-facing tools and the sidebar IPC routes talk to this class,
+ * so the two halves can never drift apart: whatever the sidebar shows is
+ * exactly what the agent sees.
+ */
+import { existsSync, readFileSync } from 'node:fs'
+import { basename, join, resolve } from 'node:path'
+
+import type {
+  ProductEntry,
+  ProductEntrySummary,
+  BusinessRule,
+  BindingEvidence,
+  BindingMode,
+  BindingSource,
+  BindingTarget,
+  BranchCoverage,
+  ChainStep,
+  CoverageMap,
+  CoverageWarning,
+  ProfileStatus,
+  ProjectInfo,
+  RuleKind,
+  RuntimeBinding,
+  SourceRef,
+} from './protocol.js'
+import {
+  buildCallChain,
+  chainToSteps,
+  collectDecisionCandidates,
+  extractSignature,
+  groupRoutesByFile,
+  readSourceWindow,
+  readTextFile,
+  resolveRoute,
+  scoreRouteSignals,
+} from './analysis.js'
+import type { DecisionCandidate, RouteMatchKind, RouteSignals } from './analysis.js'
+import type { CodeGraph, CodeGraphRoute } from './codegraph.js'
+import { buildCoverageMap } from './coverage.js'
+import type { CoverageOptions, CoverageRoute } from './coverage.js'
+import { recentCommitCount } from './git.js'
+import type { BindingQuery, KnowledgeStore, ProfileQuery, SaveProfileInput } from './store.js'
+import { projectId } from './store.js'
+import { rememberAnalysis, rememberBinding, reviewCandidates } from './query.js'
+import type { RememberAnalysisResult, ReviewInput, ReviewResult } from './query.js'
+
+/** Options of the service. */
+export interface GraphServiceOptions {
+  store: KnowledgeStore
+  codeGraph: CodeGraph
+  /**
+   * Repository used when a caller does not name one.
+   *
+   * The fallback chain is: the explicit argument, this configuration value,
+   * the project that was used last, and finally the working directory of the
+   * host. The last one is almost never right, so it is reported as a warning
+   * rather than used silently.
+   */
+  defaultProjectRoot?: string
+  logger?: { warn?: (message: string) => void; info?: (message: string) => void }
+}
+
+/** One route of the catalogue, with the signals that make it interesting. */
+export interface CatalogRoute extends CodeGraphRoute {
+  score: number
+  reasons: string[]
+  testCount: number
+}
+
+/** The result of a catalogue query. */
+export interface CatalogResult {
+  project: ProjectInfo
+  total: number
+  routes: CatalogRoute[]
+  codegraph: {
+    initialized: boolean
+    fileCount: number
+    nodeCount: number
+    routeCount: number
+    lastIndexed: string | null
+    pendingChanges: { added: number; modified: number; removed: number }
+  }
+  warnings: string[]
+}
+
+/** The entry point of one API, read from the source. */
+export interface EntryContract {
+  file: string
+  line: number
+  signature: string
+  parameters: string[]
+}
+
+/** The result of analysing one API entry. */
+export interface AnalysisResult {
+  project: ProjectInfo
+  route: CodeGraphRoute
+  match: RouteMatchKind
+  alternatives: CodeGraphRoute[]
+  chain: ChainStep[]
+  candidates: DecisionCandidate[]
+  entry: EntryContract | null
+  dependencies: string[]
+  files: string[]
+  warnings: string[]
+  /**
+   * What a real run took. Always empty in this version: the dynamic layer is
+   * reserved, not implemented.
+   */
+  branches: BranchCoverage[]
+}
+
+/** Options of {@link GraphService.analyze}. */
+export interface AnalyzeOptions {
+  depth?: number
+  maxCandidates?: number
+  includeSource?: boolean
+}
+
+/** Options of {@link GraphService.catalog}. */
+export interface CatalogOptions {
+  method?: string
+  contains?: string
+  limit?: number
+  signals?: boolean
+}
+
+/** What one runtime binding is made of. */
+export interface BindOptions {
+  /** The entry the binding belongs to, e.g. `POST`. */
+  method?: string
+  /** Route path of the entry. */
+  path?: string
+  /** What the site does with the data. Defaults to `dispatch`. */
+  mode?: BindingMode
+  /** Where in code the relation happens. */
+  site: { file: string; line: number; symbol?: string }
+  /** The data that decides. */
+  source: BindingSource
+  /** The implementations a dispatch site can end up in. */
+  targets?: BindingTarget[]
+  /** How we know. */
+  evidence?: BindingEvidence[]
+  /** `candidate` until somebody confirmed the fact. */
+  status?: 'candidate' | 'confirmed'
+}
+
+/** What recording a binding produced. */
+export interface BindResult {
+  /** The binding as it is now stored. */
+  binding: RuntimeBinding
+  /** True when the entry the binding belongs to is known in the graph. */
+  entryKnown: boolean
+  /** What could not be verified on the static side. */
+  warnings: string[]
+}
+
+/**
+ * Python modules that are part of the language, not a dependency.
+ */
+const PYTHON_STDLIB = new Set([
+  'abc', 'argparse', 'ast', 'asyncio', 'base64', 'collections', 'contextlib', 'copy',
+  'csv', 'dataclasses', 'datetime', 'decimal', 'enum', 'functools', 'hashlib', 'io',
+  'itertools', 'json', 'logging', 'math', 'os', 'pathlib', 'random', 're', 'secrets',
+  'shutil', 'signal', 'socket', 'ssl', 'statistics', 'string', 'struct', 'subprocess',
+  'tempfile', 'textwrap', 'threading', 'time', 'traceback', 'typing', 'urllib', 'uuid',
+  'warnings', 'zoneinfo',
+])
+
+/**
+ * Node modules that are part of the platform, not a dependency.
+ */
+const NODE_BUILTINS = new Set([
+  'assert', 'buffer', 'child_process', 'crypto', 'events', 'fs', 'http', 'https', 'os',
+  'path', 'process', 'stream', 'string', 'url', 'util', 'zlib',
+])
+
+/**
+ * How many branch candidates one entry keeps.
+ *
+ * The scanner finds every `if` in the chain; the graph can only show a
+ * readable number of them. The rest stay in the code — the list here is the
+ * shortlist, not the truth.
+ */
+const MAX_STORED_CANDIDATES = 120
+
+/**
+ * The service the tools and the IPC routes share.
+ */
+export class GraphService {
+  constructor(private readonly options: GraphServiceOptions) {}
+
+  private get store(): KnowledgeStore {
+    return this.options.store
+  }
+
+  private get codeGraph(): CodeGraph {
+    return this.options.codeGraph
+  }
+
+  private warn(message: string): void {
+    try {
+      this.options.logger?.warn?.(`business-graph: ${message}`)
+    } catch {
+      // A logger that throws is not worth a failure.
+    }
+  }
+
+  /**
+   * Which repository a call is about.
+   *
+   * @returns the path and whether it had to be guessed.
+   */
+  resolveProjectRoot(explicit?: string): { root: string; guessed: boolean } {
+    const given = explicit?.trim()
+    if (given) return { root: resolve(given), guessed: false }
+    const configured = this.options.defaultProjectRoot?.trim()
+    if (configured) return { root: resolve(configured), guessed: true }
+    const projects = this.store.listProjects()
+    if (projects.length > 0) return { root: projects[0].rootPath, guessed: true }
+    return { root: resolve(process.cwd()), guessed: true }
+  }
+
+  /**
+   * Register the project and refresh its route count.
+   */
+  async project(rootPath: string): Promise<ProjectInfo> {
+    const root = resolve(rootPath)
+    const status = await this.codeGraph.status(root)
+    const existing = this.store.getProjectByPath(root)
+    return this.store.upsertProject({
+      rootPath: root,
+      name: existing?.name ?? basename(root),
+      framework: existing?.framework ?? status.languages.join('/'),
+      routeCount: status.routeCount,
+    })
+  }
+
+  /**
+   * The route catalogue of a project, optionally ranked.
+   */
+  async catalog(rootPath: string, options: CatalogOptions = {}): Promise<CatalogResult> {
+    const root = resolve(rootPath)
+    const warnings: string[] = []
+    const status = await this.codeGraph.status(root)
+    if (!status.initialized) {
+      return {
+        project: await this.project(root),
+        total: 0,
+        routes: [],
+        codegraph: {
+          initialized: false,
+          fileCount: status.fileCount,
+          nodeCount: status.nodeCount,
+          routeCount: 0,
+          lastIndexed: status.lastIndexed,
+          pendingChanges: status.pendingChanges,
+        },
+        warnings: [
+          `${root} has no CodeGraph index. Run \`codegraph init ${root}\` first; the plugin reads the index, it does not build its own.`,
+        ],
+      }
+    }
+
+    const project = await this.project(root)
+    const all = await this.codeGraph.routes(root)
+    let routes = all
+
+    if (options.method) {
+      const wanted = options.method.trim().toUpperCase()
+      routes = routes.filter((route) => !wanted || route.method === wanted)
+    }
+    if (options.contains) {
+      const needle = options.contains.trim().toLowerCase()
+      routes = routes.filter(
+        (route) =>
+          route.path.toLowerCase().includes(needle) ||
+          route.file.toLowerCase().includes(needle),
+      )
+    }
+
+    const limit = Math.max(1, Math.min(options.limit ?? 60, 500))
+    let scored: RouteSignals[]
+    if (options.signals === false) {
+      scored = routes.map((route) => ({
+        route,
+        testCount: 0,
+        dependentCount: 0,
+        siblingRoutes: 0,
+        recentCommits: 0,
+        score: 0,
+        reasons: [],
+      }))
+    } else {
+      scored = await this.scoreRoutes(root, routes, all)
+    }
+
+    scored.sort((a, b) => b.score - a.score || a.route.path.localeCompare(b.route.path))
+
+    return {
+      project,
+      total: routes.length,
+      routes: scored.slice(0, limit).map((entry) => ({
+        ...entry.route,
+        score: entry.score,
+        reasons: entry.reasons,
+        testCount: entry.testCount,
+      })),
+      codegraph: {
+        initialized: true,
+        fileCount: status.fileCount,
+        nodeCount: status.nodeCount,
+        routeCount: status.routeCount,
+        lastIndexed: status.lastIndexed,
+        pendingChanges: status.pendingChanges,
+      },
+      warnings,
+    }
+  }
+
+  /**
+   * Analyse one API entry: the chain behind it and the decisions inside it.
+   */
+  async analyze(
+    rootPath: string,
+    method: string,
+    path: string,
+    options: AnalyzeOptions = {},
+  ): Promise<AnalysisResult> {
+    const root = resolve(rootPath)
+    const warnings: string[] = []
+    const project = await this.project(root)
+
+    const status = await this.codeGraph.status(root)
+    if (!status.initialized) {
+      throw new Error(
+        `${root} has no CodeGraph index. Run \`codegraph init ${root}\` before analysing it.`,
+      )
+    }
+
+    const routes = await this.codeGraph.routes(root)
+    const resolution = resolveRoute(routes, method, path)
+    if (!resolution) {
+      throw new Error(
+        `no route matches ${method || 'ANY'} ${path} in ${root}. ` +
+          `Call api_catalog first to see the ${routes.length} routes CodeGraph knows.`,
+      )
+    }
+    if (resolution.match !== 'exact') {
+      warnings.push(
+        `the route was matched by ${resolution.match}, not by an exact method and path. ` +
+          `Check the alternatives before trusting the chain.`,
+      )
+    }
+
+    const route = resolution.route
+    const chainNodes = await buildCallChain(this.codeGraph, root, route, {
+      maxDepth: options.depth ?? 3,
+    })
+    const chain = chainToSteps(chainNodes)
+
+    const files = [...new Set([route.file, ...chain.map((step) => step.file)])]
+    const candidates = collectDecisionCandidates(root, files, {
+      maxTotal: options.maxCandidates ?? 80,
+    })
+
+    const entry = this.readEntry(root, route)
+    const dependencies = extractDependencies(root, files)
+
+    if (chain.length === 0) {
+      warnings.push(
+        'CodeGraph found no callee for this route. The handler may be reached through a decorator or a dynamic dispatch.',
+      )
+    }
+    if (candidates.length === 0) {
+      warnings.push('no decision candidate was found in the files of this chain.')
+    }
+    if (status.pendingChanges.added + status.pendingChanges.modified + status.pendingChanges.removed > 0) {
+      warnings.push(
+        'the CodeGraph index is behind the working tree; run `codegraph sync` for an exact chain.',
+      )
+    }
+
+    return {
+      project,
+      route,
+      match: resolution.match,
+      alternatives: resolution.alternatives,
+      chain,
+      candidates,
+      entry,
+      dependencies,
+      files,
+      warnings,
+      branches: [],
+    }
+  }
+
+  /**
+   * Write what an analysis found into the knowledge base.
+   *
+   * Analysing is how the knowledge base grows: the entry, the chain behind it
+   * and the places where it decides something are written down, so the graph
+   * can show them and the next requirement can be weighed against them.
+   *
+   * The rules are never touched. A rule is what a human accepted; an
+   * analysis only knows where to look for one.
+   */
+  rememberAnalysis(rootPath: string, result: AnalysisResult): RememberAnalysisResult {
+    return rememberAnalysis(this.store, {
+      projectRoot: resolve(rootPath),
+      method: result.route.method,
+      path: result.route.path,
+      chain: result.chain,
+      candidates: result.candidates.slice(0, MAX_STORED_CANDIDATES),
+      dependencies: result.dependencies,
+      dataContract: result.entry
+        ? {
+            signature: result.entry.signature,
+            parameters: result.entry.parameters,
+            file: result.entry.file,
+            line: result.entry.line,
+          }
+        : undefined,
+    })
+  }
+
+  /**
+   * Record one data-driven relation: the place where the product is assembled
+   * by data instead of by code.
+   *
+   * The service checks what it can — does the site exist in the repository,
+   * does the line exist in the file, is the entry known, do the implementations
+   * exist — and reports the rest as warnings. A binding whose evidence is a
+   * database query or an answer from a person is worth having even when the
+   * static side cannot verify it; the warnings are what tells the reader how
+   * much to trust it.
+   */
+  bind(rootPath: string, input: BindOptions): BindResult {
+    const root = resolve(rootPath)
+    const warnings: string[] = []
+
+    const siteFile = input.site.file.trim()
+    if (!siteFile) throw new Error('a binding needs the file of its site')
+    const sitePath = join(root, siteFile)
+    if (!existsSync(sitePath)) {
+      warnings.push(
+        `${siteFile} is not a file in this repository — check the path relative to the project root`,
+      )
+    } else if (input.site.line && input.site.line > 1) {
+      const lines = readFileSync(sitePath, 'utf8').split('\n').length
+      if (input.site.line > lines) {
+        warnings.push(
+          `${siteFile} has ${lines} lines, so line ${input.site.line} is past its end`,
+        )
+      }
+    }
+
+    const targets = (input.targets ?? []).filter((target) => target.file?.trim())
+    for (const target of targets) {
+      if (!existsSync(join(root, target.file))) {
+        warnings.push(
+          `${target.file} is not a file in this repository — the implementation it points at cannot be found`,
+        )
+      }
+    }
+
+    let entryKnown = false
+    const method = (input.method ?? '').trim().toUpperCase()
+    const path = (input.path ?? '').trim()
+    if (method && path) {
+      const profile = this.getProfileByRoute(root, method, path)
+      entryKnown = profile !== null
+      if (!entryKnown) {
+        warnings.push(
+          `${method} ${path} is not in the graph yet — analyse the entry first, so the binding has something to hang on`,
+        )
+      }
+    } else if (!method && !path) {
+      warnings.push(
+        'the binding names no entry — it will sit beside the code instead of on a route',
+      )
+    }
+
+    const binding = rememberBinding(this.store, {
+      projectRoot: root,
+      method,
+      path,
+      mode: input.mode ?? 'dispatch',
+      site: { file: siteFile, line: input.site.line ?? 0, symbol: input.site.symbol },
+      source: input.source,
+      targets,
+      evidence: input.evidence ?? [],
+      status: input.status ?? 'candidate',
+    })
+
+    return { binding, entryKnown, warnings }
+  }
+
+  /** The runtime bindings of a project, or of one entry inside it. */
+  listBindings(rootPath: string, query: BindingQuery = {}): RuntimeBinding[] {
+    const root = resolve(rootPath)
+    const id = projectId(root)
+    return this.store.listBindings({
+      projectId: query.projectId ?? id,
+      method: query.method,
+      path: query.path,
+      sourceName: query.sourceName,
+    })
+  }
+
+  /**
+   * Review a batch of decision points in one round.
+   *
+   * This is the handover loop: an agent reads the code, decides which points
+   * carry a rule and which are just plumbing, and hands the whole round over
+   * at once. One bad point never stops the round.
+   */
+  review(rootPath: string, input: ReviewInput): ReviewResult {
+    return reviewCandidates(this.store, {
+      ...input,
+      projectRoot: resolve(rootPath),
+    })
+  }
+
+  /**
+   * The knowledge coverage map of a project.
+   *
+   * The routes of the repository are part of the answer: a route nobody
+   * analysed is a blank row, and a blank row is the work list.
+   */
+  async coverage(rootPath: string, options: CoverageOptions = {}): Promise<CoverageMap> {
+    const root = resolve(rootPath)
+    const project = this.store.getProjectByPath(root)
+    const warnings: CoverageWarning[] = []
+
+    let routes: CoverageRoute[] = []
+    const status = await this.codeGraph.status(root)
+    if (!status.initialized) {
+      warnings.push({
+        code: 'no-codegraph-index',
+        text: `${root} has no CodeGraph index, so the map shows only the entries that were already analysed. Run \`codegraph init ${root}\` to see the rest.`,
+        values: { root },
+      })
+    } else {
+      try {
+        routes = (await this.codeGraph.routes(root)).map((route) => ({
+          method: route.method,
+          path: route.path,
+        }))
+      } catch (error) {
+        warnings.push({
+          code: 'route-catalogue-unreadable',
+          text: `the route catalogue could not be read: ${error instanceof Error ? error.message : String(error)}`,
+        })
+      }
+    }
+
+    const map = buildCoverageMap(this.store, {
+      projectId: options.projectId ?? project?.id,
+      routes,
+      limit: options.limit,
+      includeBlank: options.includeBlank,
+    })
+    return { ...map, warnings: [...map.warnings, ...warnings] }
+  }
+
+  /**
+   * Store a profile.
+   */
+  saveProfile(input: SaveProfileInput): ProductEntry {
+    return this.store.saveProfile(input)
+  }
+  /** One profile by id. */
+  getProfile(id: string): ProductEntry | null {
+    return this.store.getProfile(id)
+  }
+
+  /** One profile by project, method and path. */
+  getProfileByRoute(rootPath: string, method: string, path: string): ProductEntry | null {
+    const id = projectId(resolve(rootPath))
+    return this.store.getProfileByRoute(id, method.toUpperCase(), path)
+  }
+
+  /** Search the knowledge base. */
+  query(query: ProfileQuery): { profiles: ProductEntrySummary[]; total: number } {
+    return this.store.queryProfiles(query)
+  }
+
+  /** The projects that are known. */
+  listProjects(): ProjectInfo[] {
+    return this.store.listProjects()
+  }
+
+  /** The counters of the knowledge base. */
+  stats(): { projects: number; profiles: number; confirmed: number; rules: number } {
+    return this.store.stats()
+  }
+
+  /**
+   * Score the routes by how much the repository leans on them.
+   *
+   * The signals are weak on their own — a route has no inbound caller in the
+   * index, because HTTP calls are strings — so the file level is used as the
+   * proxy: a file with tests and several routes is a surface the product
+   * actually uses.
+   */
+  private async scoreRoutes(
+    root: string,
+    routes: CodeGraphRoute[],
+    all: CodeGraphRoute[],
+  ): Promise<RouteSignals[]> {
+    const grouped = groupRoutesByFile(all)
+    const files = [...new Set(routes.map((route) => route.file))].slice(0, 40)
+
+    const testCounts = new Map<string, number>()
+    await Promise.all(
+      files.map(async (file) => {
+        try {
+          const tests = await this.codeGraph.affectedTests(root, file)
+          testCounts.set(file, tests.length)
+        } catch {
+          testCounts.set(file, 0)
+        }
+      }),
+    )
+
+    const commits = new Map<string, number>()
+    await Promise.all(
+      files.slice(0, 15).map(async (file) => {
+        const count = await recentCommitCount(root, file)
+        commits.set(file, count)
+      }),
+    )
+
+    return routes.map((route) =>
+      scoreRouteSignals({
+        route,
+        testCount: testCounts.get(route.file) ?? 0,
+        dependentCount: 0,
+        siblingRoutes: grouped.get(route.file)?.length ?? 1,
+        recentCommits: commits.get(route.file) ?? 0,
+      }),
+    )
+  }
+
+  /**
+   * Read the entry contract of a route from the source.
+   */
+  private readEntry(root: string, route: CodeGraphRoute): EntryContract | null {
+    const content = readTextFile(resolve(root, route.file))
+    if (!content) return null
+    const lines = content.split(/\r?\n/)
+    const start = Math.max(0, route.line - 1)
+
+    // The handler sits close to the route: either just above it (a decorator
+    // on the next line) or just below it (the function body follows the
+    // registration).
+    for (let offset = -6; offset <= 20; offset += 1) {
+      const index = start + offset
+      if (index < 0 || index >= lines.length) continue
+      const text = lines[index]
+      if (!text) continue
+      if (!/^\s*(async\s+)?(def|function)\s+/.test(text) && !/^\s*(export\s+)?(async\s+)?function\s+/.test(text)) {
+        continue
+      }
+      const signature = extractSignature(root, route.file, index + 1)
+      if (signature) {
+        return {
+          file: route.file,
+          line: signature.startLine,
+          signature: signature.signature,
+          parameters: signature.parameters,
+        }
+      }
+    }
+    return null
+  }
+}
+
+/**
+ * Collect the third-party packages the chain depends on.
+ */
+export function extractDependencies(root: string, files: string[]): string[] {
+  const found = new Set<string>()
+
+  for (const file of files.slice(0, 20)) {
+    const content = readTextFile(resolve(root, file))
+    if (!content) continue
+    const lines = content.split(/\r?\n/)
+
+    for (const line of lines) {
+      const trimmed = line.trim()
+
+      // Python
+      const pythonFrom = trimmed.match(/^from\s+([A-Za-z_][\w.]*)\s+import\b/)
+      if (pythonFrom) {
+        const module = pythonFrom[1].split('.')[0]
+        if (!PYTHON_STDLIB.has(module)) found.add(module)
+        continue
+      }
+      const pythonImport = trimmed.match(/^import\s+([A-Za-z_][\w.]*)(\s+as\s+\w+)?$/)
+      if (pythonImport) {
+        const module = pythonImport[1].split('.')[0]
+        if (!PYTHON_STDLIB.has(module)) found.add(module)
+        continue
+      }
+
+      // JavaScript / TypeScript
+      const esm = trimmed.match(/^import\s+.*from\s+['"]([^'"]+)['"]/)
+      if (esm) {
+        const specifier = esm[1]
+        if (!specifier.startsWith('.') && !specifier.startsWith('/') && !specifier.startsWith('@/')) {
+          const pkg = specifier.startsWith('@')
+            ? specifier.split('/').slice(0, 2).join('/')
+            : specifier.split('/')[0]
+          if (!NODE_BUILTINS.has(pkg)) found.add(pkg)
+        }
+        continue
+      }
+      const cjs = trimmed.match(/^const\s+.*=\s*require\(['"]([^'"]+)['"]\)/)
+      if (cjs) {
+        const specifier = cjs[1]
+        if (!specifier.startsWith('.') && !specifier.startsWith('/')) {
+          const pkg = specifier.startsWith('@')
+            ? specifier.split('/').slice(0, 2).join('/')
+            : specifier.split('/')[0]
+          if (!NODE_BUILTINS.has(pkg)) found.add(pkg)
+        }
+      }
+    }
+  }
+
+  return [...found].sort().slice(0, 30)
+}
+
+/**
+ * Read the source around one decision candidate.
+ */
+export function readCandidateSource(
+  root: string,
+  candidate: DecisionCandidate,
+  radius = 8,
+): string {
+  const window = readSourceWindow(root, candidate.file, candidate.line, radius)
+  if (!window) return ''
+  return window.lines
+    .map((entry) => `${String(entry.number).padStart(5, ' ')} | ${entry.text}`)
+    .join('\n')
+}
+
+/**
+ * The rule kinds the plugin understands.
+ */
+export const RULE_KIND_VALUES: readonly RuleKind[] = [
+  'validation',
+  'permission',
+  'caliber',
+  'degrade',
+  'data',
+  'business',
+  'other',
+]
+
+/**
+ * Coerce an arbitrary value into a rule kind.
+ */
+export function asRuleKind(value: unknown): RuleKind {
+  return typeof value === 'string' && (RULE_KIND_VALUES as readonly string[]).includes(value)
+    ? (value as RuleKind)
+    : 'other'
+}
+
+/**
+ * Coerce an arbitrary value into a profile status.
+ */
+export function asProfileStatus(value: unknown): ProfileStatus {
+  return value === 'confirmed' ? 'confirmed' : 'draft'
+}
+
+/**
+ * Coerce an arbitrary value into a list of rules.
+ */
+export function asRules(value: unknown): BusinessRule[] {
+  if (!Array.isArray(value)) return []
+  const rules: BusinessRule[] = []
+  for (const raw of value) {
+    const item = (raw ?? {}) as Record<string, unknown>
+    const title = typeof item.title === 'string' ? item.title.trim() : ''
+    if (!title) continue
+    const evidence = Array.isArray(item.evidence)
+      ? item.evidence
+          .map((entry) => {
+            const point = (entry ?? {}) as Record<string, unknown>
+            const file = typeof point.file === 'string' ? point.file.trim() : ''
+            const line = Number(point.line)
+            if (!file || !Number.isFinite(line) || line < 1) return null
+            return {
+              file,
+              line,
+              quote: typeof point.quote === 'string' ? point.quote : undefined,
+            }
+          })
+          .filter((entry): entry is NonNullable<typeof entry> => entry !== null)
+      : []
+    rules.push({
+      id:
+        typeof item.id === 'string' && item.id.trim()
+          ? item.id.trim()
+          : `rule-${rules.length + 1}`,
+      title,
+      statement: typeof item.statement === 'string' ? item.statement : '',
+      kind: asRuleKind(item.kind),
+      evidence,
+    })
+  }
+  return rules
+}
+
+/**
+ * Coerce an arbitrary value into a list of source references.
+ */
+export function asSourceRefs(value: unknown): SourceRef[] {
+  if (!Array.isArray(value)) return []
+  const refs: SourceRef[] = []
+  for (const raw of value) {
+    const item = (raw ?? {}) as Record<string, unknown>
+    const file = typeof item.file === 'string' ? item.file.trim() : ''
+    if (!file) continue
+    const line = Number(item.line)
+    refs.push({
+      file,
+      line: Number.isFinite(line) && line > 0 ? line : undefined,
+      note: typeof item.note === 'string' ? item.note : undefined,
+    })
+  }
+  return refs
+}

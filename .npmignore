@@ -1,0 +1,9 @@
+# The published package carries the built core (bin + lib) and the docs.
+# Sources, tests and configs stay in the repository, not in the tarball.
+src/
+test/
+tsconfig.json
+tsconfig.build.json
+.gitignore
+*.tsbuildinfo
+*.log
