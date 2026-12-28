@@ -30,6 +30,8 @@
     "bin",
     "lib",
     "README.md",
+    "CHANGELOG.md",
+    "ROADMAP.md",
     "LICENSE"
   ],
   "scripts": {

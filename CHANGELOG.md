@@ -1,0 +1,53 @@
+# Changelog
+
+All notable changes to this project are documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
+and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [Unreleased]
+
+## [0.1.0] - 2026-12-28
+
+The first release of the core: the engine behind the `dsh-business-graph`
+plugin, usable on its own as a library and as a command line.
+
+### Added
+
+- **The graph model** — capabilities, entries, rules, code decisions, symbols
+  and resources, each with the relation that connects it to the next.
+- **The knowledge store** — SQLite, at schema version 5. One profile per
+  (project, method, path), an evidence row per rule, an FTS index over the
+  stored knowledge, and append-only migrations.
+- **The CodeGraph adapter** — the core reads the index CodeGraph keeps; it
+  never builds one of its own.
+- **The analysis** — one entry is resolved to its real call chain, and every
+  place where the code decides something is listed with file and line. An
+  analysis is remembered, so the graph shows the branches of an entry and not
+  only the rules a human confirmed.
+- **The review store** — a whole round of decision points judged at once: each
+  one becomes a rule with its evidence, or is dismissed with a reason and
+  remembered as looked-at-and-empty.
+- **The knowledge coverage map** — five dimensions (entry, capability, rules,
+  decisions, sources) and one row per entry, the worst-known first. Its
+  warnings carry a stable `code`, the English `text` and the numbers they
+  talk about.
+- **Runtime bindings** — the relations the code alone cannot show: the site
+  where the product is assembled by data, the data that decides, the
+  implementations it may hand the control to, and the evidence behind the
+  claim.
+- **The query layer** — resolve a business term into entries, rules and code
+  places; trace what a change on that term would touch; list the catalogue of
+  entries with the signals that show which ones matter.
+- **One renderer** — `renderGraphHtml` draws the graph, and the command line
+  and the plugin's sidebar both use it. There is no second layout.
+- **The command line** — `init`, `catalog`, `analyze`, `resolve`, `paths`,
+  `confirm`, `alias`, `aliases`, `list` and `export`, with `--home`,
+  `--project` and `--json`.
+- **The export** — `index.html`, `graph.json` and `paths.md`, at graph format
+  version 2.
+- **`CORE_VERSION`** — one source for the version of the core, read by the
+  command line, the library and every plugin that embeds it. What each version
+  is for is in [ROADMAP.md](ROADMAP.md).
+
+[0.1.0]: https://github.com/crazy3water/business-graph/releases/tag/v0.1.0
