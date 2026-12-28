@@ -7,3 +7,7 @@ lib/
 # Local noise
 *.log
 .DS_Store
+
+# The lockfile would pin this machine's tree, whose packages are symlinks
+# into a shared store.
+package-lock.json

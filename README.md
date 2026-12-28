@@ -163,6 +163,11 @@ npm i -g @colbycode/codegraph
 cd /path/to/your-repo && codegraph init
 ```
 
+The package is on [npm](https://www.npmjs.com/package/business-graph) and on
+[GitHub](https://github.com/crazy3water/business-graph). In China the npm mirror is the default; it
+picks a new release up within minutes — ask it to catch up with `curl -X PUT
+https://registry.npmmirror.com/business-graph/sync`.
+
 ## Use it from the command line
 
 ```bash
