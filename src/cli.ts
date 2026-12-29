@@ -18,6 +18,8 @@ import { databasePath } from './paths.js'
 import { confirmTerm, resolveTerm, reviewCandidates, tracePaths } from './query.js'
 import type { EntryImpact, PathsResult, ReviewItem } from './query.js'
 import { buildCoverageMap } from './coverage.js'
+import type { BusinessChain } from './chain.js'
+import type { ChainView } from './chain-html.js'
 import { KnowledgeStore } from './store.js'
 import { GraphService } from './service.js'
 import type {
@@ -90,6 +92,12 @@ export async function runCli(options: CliOptions): Promise<number> {
         return await commandBind(options, flags)
       case 'bindings':
         return await commandBindings(options, flags)
+      case 'chains':
+        return await commandChains(options, flags)
+      case 'chain':
+        return await commandChain(options, flags, positional)
+      case 'seams':
+        return await commandSeams(options, flags)
       case 'list':
         return await commandList(options, flags)
       case 'export':
@@ -790,6 +798,131 @@ async function commandBindings(options: CliOptions, flags: Flags): Promise<numbe
 }
 
 /**
+ * Print one chain as an axis: the steps, and the seams between them.
+ */
+function formatChain(chain: BusinessChain): string {
+  const lines = [`${chain.name}  (${chain.steps.length} steps, ${chain.seams.length} seams)`]
+  for (let index = 0; index < chain.steps.length; index += 1) {
+    const step = chain.steps[index]
+    lines.push(`  ${step.order}. ${step.method.padEnd(6)} ${step.path}  ${step.title || '(无标题)'}`)
+    if (step.chain.length > 0) {
+      const shown = step.chain.slice(0, 8)
+      const rest = step.chain.length - shown.length
+      lines.push(
+        `     代码：${shown.map((node) => `${node.symbol} (${node.file}:${node.line})`).join(' → ')}${rest > 0 ? ` → …（后面还有 ${rest} 个）` : ''}`,
+      )
+    }
+    const next = chain.steps[index + 1]
+    if (next) {
+      // The seam that leads from this step into the next one.
+      const seam = next.seamIn
+      if (seam) {
+        const where = seam.site ? ` · ${seam.site.file}:${seam.site.line}` : ''
+        const source = seam.source ? ` · ${seam.source.name}` : ''
+        lines.push(`     ↓ ${seam.kind}${source}${where}  [${seam.status}]`)
+        lines.push(`       ${seam.detail}`)
+      } else {
+        lines.push('     ↓ （没有缝）')
+      }
+    }
+    for (const gap of step.gaps) {
+      lines.push(`     ! ${gap.message}`)
+    }
+  }
+  for (const gap of chain.gaps) {
+    lines.push(`! ${gap.message}`)
+  }
+  return lines.join('\n')
+}
+
+/** List the business chains of a project. */
+async function commandChains(options: CliOptions, flags: Flags): Promise<number> {
+  const context = openContext(options, flags)
+  try {
+    const root = resolveRoot(context, options)
+    const service = new GraphService({
+      store: context.store,
+      codeGraph: context.codeGraph,
+      defaultProjectRoot: root,
+    })
+    const result = await service.chains(root, { depth: flagNumber(flags, 'depth') })
+    const wanted = flagString(flags, 'product')
+    const chains = wanted
+      ? result.chains.filter((chain) => chain.name.includes(wanted))
+      : result.chains
+    const lines = chains.map((chain) => formatChain(chain))
+    if (result.unchained.length > 0) {
+      lines.push(
+        `还没有归入任何业务链的入口：${result.unchained.map((entry) => `${entry.method} ${entry.path}`).join(', ')}`,
+      )
+    }
+    for (const warning of result.warnings) lines.push(`! ${warning}`)
+    emit(context, options, lines.join('\n\n') || 'no chain yet', result)
+    return 0
+  } finally {
+    context.database.close()
+  }
+}
+
+/** Read one chain. */
+async function commandChain(
+  options: CliOptions,
+  flags: Flags,
+  positional: string[],
+): Promise<number> {
+  const context = openContext(options, flags)
+  try {
+    const root = resolveRoot(context, options)
+    const service = new GraphService({
+      store: context.store,
+      codeGraph: context.codeGraph,
+      defaultProjectRoot: root,
+    })
+    const name = positional.join(' ').trim()
+    if (!name) throw new Error('usage: business-graph chain <chain name or id>')
+    const result = await service.chain(root, name, { depth: flagNumber(flags, 'depth') })
+    if (!result.chain) {
+      options.stderr(`no chain named ${name}\n`)
+      return 1
+    }
+    const lines = [formatChain(result.chain)]
+    for (const warning of result.warnings) lines.push(`! ${warning}`)
+    emit(context, options, lines.join('\n'), result)
+    return 0
+  } finally {
+    context.database.close()
+  }
+}
+
+/** List the pairs of entries that look like one chain but are not joined yet. */
+async function commandSeams(options: CliOptions, flags: Flags): Promise<number> {
+  const context = openContext(options, flags)
+  try {
+    const root = resolveRoot(context, options)
+    const service = new GraphService({
+      store: context.store,
+      codeGraph: context.codeGraph,
+      defaultProjectRoot: root,
+    })
+    const result = await service.seams(root, { depth: flagNumber(flags, 'depth') })
+    const lines = result.candidates.map((candidate) =>
+      [
+        `[${candidate.kind}] ${candidate.from.method} ${candidate.from.path}  ↔  ${candidate.to.method} ${candidate.to.path}`,
+        `  ${candidate.reason}`,
+        `  → ${candidate.action}`,
+        ...(candidate.source ? [`  source: ${candidate.source.kind} ${candidate.source.name}`] : []),
+        ...(candidate.site ? [`  site: ${candidate.site.file}:${candidate.site.line}`] : []),
+      ].join('\n'),
+    )
+    for (const warning of result.warnings) lines.push(`! ${warning}`)
+    emit(context, options, lines.join('\n\n') || 'no candidate seam', result)
+    return 0
+  } finally {
+    context.database.close()
+  }
+}
+
+/**
  * Read one `--target file:line` or `--target file:line:symbol`.
  */
 function parseTarget(value: string): BindingTarget {
@@ -877,7 +1010,35 @@ async function commandExport(
     const outDir = resolve(flagString(flags, 'out') ?? positional[0] ?? 'business-graph-export')
     const { graph, warnings } = buildGraph(context.store, { projectRoot: context.project })
 
-    const graphResult = exportGraph(graph, { outDir, title: flagString(flags, 'title') })
+    // The chain axis of the page: the chains of the project and the pairs
+    // that are not joined yet. A project without a CodeGraph index still
+    // exports, it just exports without the axis.
+    let chains: ChainView | undefined
+    const chainWarnings: string[] = []
+    try {
+      const root = resolveRoot(context, options)
+      const service = new GraphService({
+        store: context.store,
+        codeGraph: context.codeGraph,
+        defaultProjectRoot: root,
+      })
+      const listed = await service.chains(root, {})
+      const seams = await service.seams(root, {})
+      chains = {
+        chains: listed.chains,
+        unchained: listed.unchained,
+        candidates: seams.candidates,
+      }
+      chainWarnings.push(...listed.warnings, ...seams.warnings)
+    } catch (error) {
+      chainWarnings.push(`没有画出业务链：${error instanceof Error ? error.message : String(error)}`)
+    }
+
+    const graphResult = exportGraph(graph, {
+      outDir,
+      title: flagString(flags, 'title'),
+      chains,
+    })
     const files = [...graphResult.files]
 
     const term = flagString(flags, 'term')
@@ -893,6 +1054,7 @@ async function commandExport(
       `exported to ${outDir}`,
       ...files.map((file) => `  ${file.kind.padEnd(8)} ${file.path} (${file.bytes} bytes)`),
       ...warnings.map((warning) => `! ${warning}`),
+      ...chainWarnings.map((warning) => `! ${warning}`),
     ]
     emit(context, options, lines.join('\n'), { outDir, files })
     return 0
@@ -934,6 +1096,9 @@ function printHelp(options: CliOptions): void {
       '       [--target <file:line[:symbol]> ...] [--evidence <text>]',
       '                                       记录一处「由数据决定」的装配关系',
       '  bindings                             列出运行时绑定',
+      '  chains [--product <name>]            列出业务链：接口按业务名排成一条链',
+      '  chain <name>                         看一条链：每一步的代码、缝和空缺',
+      '  seams                                列出还没接上的接口对：它们可能是一件事的两半',
       '  list                                 列出已知入口',
       '  export [--out <dir>] [--term <term>] 导出 index.html / graph.json / paths.md',
       '',

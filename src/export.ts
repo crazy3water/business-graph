@@ -15,6 +15,7 @@ import { mkdirSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 
 import { renderGraphHtml } from './html.js'
+import type { ChainView } from './chain-html.js'
 import type { GraphDocument } from './model.js'
 import type { RuleKind } from './protocol.js'
 import type { EntryImpact, PathsResult } from './query.js'
@@ -43,6 +44,8 @@ export interface ExportOptions {
   ndjson?: boolean
   /** Title used in the HTML page and the markdown heading. */
   title?: string
+  /** The business chains of the project; the HTML page gains the chain axis. */
+  chains?: ChainView
 }
 
 /** What an export produced. */
@@ -96,6 +99,7 @@ export function exportGraph(
         title: options.title ?? DEFAULT_TITLE,
         subtitle: `${graph.project.name} · ${graph.generatedAt}`,
         projectLabel: graph.project.name,
+        chains: options.chains,
       })
       const file = writeFile(outDir, HTML_FILE, 'html', html, warnings)
       if (file) files.push(file)

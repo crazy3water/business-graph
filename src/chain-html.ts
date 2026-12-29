@@ -1,0 +1,214 @@
+/**
+ * The chain axis: the business chains of a project, one lane each.
+ *
+ * The graph view answers "what is connected to what". The chain view answers
+ * "what is one thing": the entries of a business chain in the order the seams
+ * give, the seam that joins two steps, the rules that were written down, and
+ * the places where nothing is known yet.
+ *
+ * The result is plain HTML — no script of its own, no network — so it can be
+ * printed, archived, or read by anything that can read HTML.
+ */
+
+import type { BusinessChain, ChainEntry, SeamCandidate } from './chain.js'
+
+/** Everything the chain axis needs. */
+export interface ChainView {
+  /** The chains of the project. */
+  chains: BusinessChain[]
+  /** The entries that belong to no chain yet. */
+  unchained: ChainEntry[]
+  /** The pairs that look like one chain but are not joined yet. */
+  candidates: SeamCandidate[]
+}
+
+/** Escape text that is placed into the HTML document itself. */
+function escapeHtml(value: string): string {
+  return value
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;')
+}
+
+/** Escape text, or say nothing when there is nothing to say. */
+function text(value: string | undefined | null): string {
+  if (!value) return ''
+  return escapeHtml(value)
+}
+
+/** How a seam kind is called in the view. */
+const SEAM_LABELS: Record<string, string> = {
+  code: '代码',
+  data: '数据',
+}
+
+/** How a candidate kind is called in the view. */
+const CANDIDATE_LABELS: Record<string, string> = {
+  data: '同一份数据',
+  code: '代码上相邻',
+  missing: '链上没有缝',
+}
+
+/** The name of a step: the title when there is one, the route otherwise. */
+function stepName(step: { title: string; method: string; path: string }): string {
+  return step.title || `${step.method} ${step.path}`
+}
+
+/** Render one step of a chain, with the seam that leads into the next one. */
+function renderStep(chain: BusinessChain, index: number): string {
+  const step = chain.steps[index]
+  const next = chain.steps[index + 1]
+  const lines: string[] = []
+  lines.push(`<li class="chain-step">`)
+  lines.push(
+    `<div class="step-head"><span class="http method-${escapeHtml(step.method.toLowerCase())}">${text(step.method)}</span>` +
+      `<code class="step-path">${text(step.path)}</code>` +
+      (step.title ? `<span class="step-name">${text(step.title)}</span>` : '') +
+      `</div>`,
+  )
+  if (step.summary) lines.push(`<p class="step-summary">${text(step.summary)}</p>`)
+  if (step.rules.length > 0) {
+    lines.push('<ul class="step-rules">')
+    for (const rule of step.rules) {
+      const evidence = rule.evidence[0]
+      const where = evidence ? ` <span class="rule-site">${text(evidence.file)}:${evidence.line}</span>` : ''
+      lines.push(`<li><span class="rule-title">${text(rule.title)}</span>${where}<span class="rule-text">${text(rule.statement)}</span></li>`)
+    }
+    lines.push('</ul>')
+  }
+  if (step.chain.length > 0) {
+    const shown = step.chain.slice(0, 6)
+    const rest = step.chain.length - shown.length
+    const nodes = shown
+      .map(
+        (node) =>
+          `<code>${text(node.symbol)}</code><span class="chain-node-site">${text(node.file)}:${node.line}</span>`,
+      )
+      .join(' → ')
+    lines.push(
+      `<p class="step-code"><span class="step-code-label">代码</span>${nodes}${rest > 0 ? ` <span class="chain-more">…还有 ${rest} 个</span>` : ''}</p>`,
+    )
+  }
+  for (const gap of step.gaps) {
+    lines.push(`<p class="step-gap">${text(gap.message)}</p>`)
+  }
+  if (next) {
+    const seam = next.seamIn
+    if (seam) {
+      const kind = SEAM_LABELS[seam.kind] ?? seam.kind
+      const source = seam.source ? `<span class="seam-source">${text(seam.source.name)}</span>` : ''
+      const site = seam.site ? `<span class="seam-site">${text(seam.site.file)}:${seam.site.line}</span>` : ''
+      lines.push(
+        `<div class="seam seam-${escapeHtml(seam.kind)}"><span class="seam-kind">${text(kind)}</span>${source}${site}` +
+          `<span class="seam-status">${text(seam.status)}</span>` +
+          `<p class="seam-detail">${text(seam.detail)}</p></div>`,
+      )
+    } else {
+      lines.push('<div class="seam seam-none"><span class="seam-kind">没有缝</span><p class="seam-detail">这两个接口之间还没有记下关系。</p></div>')
+    }
+  }
+  lines.push('</li>')
+  return lines.join('')
+}
+
+/** Render one chain as a lane. */
+function renderChain(chain: BusinessChain): string {
+  const lines: string[] = []
+  const steps = chain.steps.length
+  const seams = chain.seams.length
+  lines.push('<article class="chain-lane">')
+  lines.push(
+    `<header class="chain-head"><h2>${text(chain.name)}</h2>` +
+      `<span class="chain-meta">${steps} 步 · ${seams} 缝</span></header>`,
+  )
+  if (chain.summary) lines.push(`<p class="chain-desc">${text(chain.summary)}</p>`)
+  lines.push('<ol class="chain-steps">')
+  for (let index = 0; index < steps; index += 1) {
+    lines.push(renderStep(chain, index))
+  }
+  lines.push('</ol>')
+  for (const gap of chain.gaps) {
+    lines.push(`<p class="chain-gap">${text(gap.message)}</p>`)
+  }
+  lines.push('</article>')
+  return lines.join('')
+}
+
+/** Render the pairs that look like one chain but are not joined yet. */
+function renderCandidates(candidates: SeamCandidate[]): string {
+  const lines: string[] = []
+  lines.push('<section class="chain-candidates">')
+  lines.push('<h2>还没接上的接口对</h2>')
+  lines.push(
+    '<p class="chain-hint">这些接口在代码上挨着，或者碰同一份数据，但还没有被记成一条链。读一遍它们之间的代码，就能判断是不是一件事的两半。</p>',
+  )
+  if (candidates.length === 0) {
+    lines.push('<p class="chain-empty">没有待确认的接口对。</p>')
+  } else {
+    lines.push('<ol class="candidate-list">')
+    for (const candidate of candidates) {
+      const label = CANDIDATE_LABELS[candidate.kind] ?? candidate.kind
+      const source = candidate.source ? `<span class="cand-source">${text(candidate.source.name)}</span>` : ''
+      const site = candidate.site
+        ? `<span class="cand-site">${text(candidate.site.file)}:${candidate.site.line}</span>`
+        : ''
+      lines.push(
+        `<li class="candidate candidate-${escapeHtml(candidate.kind)}">` +
+          `<div class="cand-head"><span class="cand-kind">${text(label)}</span>` +
+          `<code>${text(candidate.from.method)} ${text(candidate.from.path)}</code>` +
+          `<span class="cand-arrow">↔</span>` +
+          `<code>${text(candidate.to.method)} ${text(candidate.to.path)}</code>${source}${site}</div>` +
+          `<p class="cand-reason">${text(candidate.reason)}</p>` +
+          `<p class="cand-action">${text(candidate.action)}</p>` +
+          '</li>',
+      )
+    }
+    lines.push('</ol>')
+  }
+  lines.push('</section>')
+  return lines.join('')
+}
+
+/**
+ * Render the chain axis of a project.
+ *
+ * The chain axis is the second view of the same page: the graph shows the
+ * nodes, the axis shows the flows.
+ */
+export function renderChainViewHtml(view: ChainView): string {
+  const chains = view.chains ?? []
+  const unchained = view.unchained ?? []
+  const candidates = view.candidates ?? []
+  const stepCount = chains.reduce((total, chain) => total + chain.steps.length, 0)
+  const seamCount = chains.reduce((total, chain) => total + chain.seams.length, 0)
+
+  const lines: string[] = []
+  lines.push('<div class="chain-summary">')
+  lines.push(`<span class="chain-stat"><b>${chains.length}</b> 条业务链</span>`)
+  lines.push(`<span class="chain-stat"><b>${stepCount}</b> 个接口在链上</span>`)
+  lines.push(`<span class="chain-stat"><b>${seamCount}</b> 处缝</span>`)
+  lines.push(`<span class="chain-stat"><b>${unchained.length}</b> 个接口还没归链</span>`)
+  lines.push(`<span class="chain-stat"><b>${candidates.length}</b> 对接口还没接上</span>`)
+  lines.push('</div>')
+
+  if (chains.length === 0) {
+    lines.push(
+      '<p class="chain-empty">还没有业务链。给入口填上 product（业务名），同名的入口就会排成一条链。</p>',
+    )
+  }
+  for (const chain of chains) {
+    lines.push(renderChain(chain))
+  }
+
+  if (unchained.length > 0) {
+    const items = unchained
+      .map((entry) => `<code>${text(entry.method)} ${text(entry.path)}</code>`)
+      .join('、')
+    lines.push(`<p class="chain-unchained">还没归入任何业务链的接口：${items}</p>`)
+  }
+
+  lines.push(renderCandidates(candidates))
+  return lines.join('\n')
+}

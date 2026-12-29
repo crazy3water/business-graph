@@ -40,8 +40,29 @@ export type {
 export { GraphService } from './service.js'
 export { readCandidateSource, extractDependencies } from './service.js'
 export type { BindOptions, BindResult } from './service.js'
+export type { ChainDetailResult, ChainListResult, SeamResult } from './service.js'
 export { buildGraph } from './graph.js'
 export type { BuildGraphOptions, BuildGraphResult } from './graph.js'
+export {
+  buildChains,
+  buildSeamCandidates,
+  chainId,
+  collectFacts,
+  findRelations,
+  orderEntries,
+} from './chain.js'
+export type {
+  BusinessChain,
+  BusinessStep,
+  ChainEntry,
+  ChainGap,
+  ChainGapKind,
+  ChainInput,
+  ChainOptions,
+  Seam,
+  SeamCandidate,
+  SeamKind,
+} from './chain.js'
 export { buildCoverageMap, GAP_CODES } from './coverage.js'
 export { CORE_VERSION } from './version.js'
 export type { CoverageOptions, CoverageRoute } from './coverage.js'
@@ -77,6 +98,8 @@ export { exportGraph, exportPaths } from './export.js'
 export type { ExportFile, ExportOptions, ExportResult } from './export.js'
 export { renderGraphHtml } from './html.js'
 export type { HtmlOptions } from './html.js'
+export { renderChainViewHtml } from './chain-html.js'
+export type { ChainView } from './chain-html.js'
 export { runCli } from './cli.js'
 export type { CliOptions } from './cli.js'
 export { buildAnalysisDigest, buildProfileDigest, DEFAULT_LABELS } from './digest.js'

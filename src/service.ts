@@ -39,6 +39,8 @@ import {
 } from './analysis.js'
 import type { DecisionCandidate, RouteMatchKind, RouteSignals } from './analysis.js'
 import type { CodeGraph, CodeGraphRoute } from './codegraph.js'
+import { buildChains, buildSeamCandidates } from './chain.js'
+import type { BusinessChain, ChainEntry, ChainOptions, SeamCandidate } from './chain.js'
 import { buildCoverageMap } from './coverage.js'
 import type { CoverageOptions, CoverageRoute } from './coverage.js'
 import { recentCommitCount } from './git.js'
@@ -83,6 +85,35 @@ export interface CatalogResult {
     lastIndexed: string | null
     pendingChanges: { added: number; modified: number; removed: number }
   }
+  warnings: string[]
+}
+
+/**
+ * The result of reading the chains of a project.
+ */
+export interface ChainListResult {
+  project: ProjectInfo
+  chains: BusinessChain[]
+  /** The entries that belong to no chain. */
+  unchained: ChainEntry[]
+  warnings: string[]
+}
+
+/**
+ * The result of reading one chain.
+ */
+export interface ChainDetailResult {
+  project: ProjectInfo
+  chain: BusinessChain | null
+  warnings: string[]
+}
+
+/**
+ * The result of reading the seam candidates.
+ */
+export interface SeamResult {
+  project: ProjectInfo
+  candidates: SeamCandidate[]
   warnings: string[]
 }
 
@@ -566,6 +597,143 @@ export class GraphService {
       includeBlank: options.includeBlank,
     })
     return { ...map, warnings: [...map.warnings, ...warnings] }
+  }
+
+  /**
+   * The project a call is about, and the refusal to guess.
+   *
+   * The chains are read per project: without a registered project there is
+   * nothing to read, and reading every project at once would answer a
+   * question nobody asked.
+   */
+  private requireProject(root: string): ProjectInfo {
+    const project = this.store.getProjectByPath(root)
+    if (!project) {
+      throw new Error(
+        `${root} is not registered yet — run \`business-graph init ${root}\` first`,
+      )
+    }
+    return project
+  }
+
+  /**
+   * The route catalogue of a project.
+   *
+   * A repository without a CodeGraph index still has chains: what is missing
+   * is the code behind the steps, and that is said in a warning rather than
+   * thrown.
+   */
+  private async readRoutes(root: string, warnings: string[]): Promise<CodeGraphRoute[]> {
+    const status = await this.codeGraph.status(root)
+    if (!status.initialized) {
+      warnings.push(
+        `${root} has no CodeGraph index, so the seams that need code stay unknown. Run \`codegraph init ${root}\` to see them.`,
+      )
+      return []
+    }
+    try {
+      return await this.codeGraph.routes(root)
+    } catch (error) {
+      warnings.push(
+        `the route catalogue could not be read: ${error instanceof Error ? error.message : String(error)}`,
+      )
+      return []
+    }
+  }
+
+  /**
+   * The business chains of a project.
+   *
+   * A chain is the entries of one product, in the order the seams give. It is
+   * not stored: it is read from the profiles and the bindings every time, so
+   * it can never be older than what it is made of.
+   */
+  async chains(rootPath: string, options: ChainOptions = {}): Promise<ChainListResult> {
+    const root = resolve(rootPath)
+    const project = this.requireProject(root)
+    const warnings: string[] = []
+    const routes = await this.readRoutes(root, warnings)
+    const chains = await buildChains(
+      {
+        store: this.store,
+        codeGraph: this.codeGraph,
+        projectRoot: root,
+        projectId: project.id,
+        routes,
+      },
+      options,
+    )
+
+    const entries = this.store.listProfiles(project.id)
+    const inChain = new Set(
+      chains.flatMap((chain) => chain.steps.map((step) => `${step.method.toUpperCase()} ${step.path}`)),
+    )
+    const unchained: ChainEntry[] = entries
+      .filter((entry) => !inChain.has(`${entry.method.toUpperCase()} ${entry.path}`))
+      .map((entry) => ({
+        method: entry.method,
+        path: entry.path,
+        title: entry.title,
+        product: (entry.product ?? '').trim(),
+      }))
+
+    return { project, chains, unchained, warnings }
+  }
+
+  /**
+   * One chain of a project.
+   *
+   * The chain can be named by its id or by its product name; the product name
+   * is what a person knows.
+   */
+  async chain(rootPath: string, name: string, options: ChainOptions = {}): Promise<ChainDetailResult> {
+    const root = resolve(rootPath)
+    const project = this.requireProject(root)
+    const wanted = name.trim()
+    if (!wanted) throw new Error('usage: business-graph chain <chain name or id>')
+
+    const warnings: string[] = []
+    const routes = await this.readRoutes(root, warnings)
+    const chains = await buildChains(
+      {
+        store: this.store,
+        codeGraph: this.codeGraph,
+        projectRoot: root,
+        projectId: project.id,
+        routes,
+      },
+      options,
+    )
+    const chain =
+      chains.find((entry) => entry.id === wanted) ??
+      chains.find((entry) => entry.name === wanted) ??
+      chains.find((entry) => entry.id.endsWith(`:${wanted}`)) ??
+      null
+    return { project, chain, warnings }
+  }
+
+  /**
+   * The pairs of entries that look like one chain but are not joined yet.
+   *
+   * The tool reports where to look; it does not decide what the relation
+   * means. `business bind` is how the answer is written down.
+   */
+  async seams(rootPath: string, options: ChainOptions = {}): Promise<SeamResult> {
+    const root = resolve(rootPath)
+    const project = this.requireProject(root)
+    const warnings: string[] = []
+    const routes = await this.readRoutes(root, warnings)
+    const candidates = await buildSeamCandidates(
+      {
+        store: this.store,
+        codeGraph: this.codeGraph,
+        projectRoot: root,
+        projectId: project.id,
+        routes,
+      },
+      options,
+    )
+    return { project, candidates, warnings }
   }
 
   /**

@@ -12,6 +12,7 @@
  */
 
 import type { GraphDocument } from './model.js'
+import { renderChainViewHtml, type ChainView } from './chain-html.js'
 
 export interface HtmlOptions {
   /** Page title. Defaults to "业务图谱 · Business Graph". */
@@ -20,6 +21,8 @@ export interface HtmlOptions {
   subtitle?: string
   /** Optional label for the project, shown next to the title. */
   projectLabel?: string
+  /** The business chains of the project; when given, the page gains the chain axis. */
+  chains?: ChainView
 }
 
 const DEFAULT_TITLE = '业务图谱 · Business Graph'
@@ -183,6 +186,67 @@ body { margin: 0; font: 13px/1.55 var(--font); background: var(--bg); color: var
 .empty-card { max-width: 420px; padding: 24px 28px; text-align: center; background: var(--panel); border: 1px solid var(--border); border-radius: 14px; box-shadow: var(--shadow); }
 .empty-card h2 { margin: 0 0 8px; font-size: 15px; }
 .empty-card p { margin: 0; color: var(--text-dim); line-height: 1.75; }
+
+/* the chain axis --------------------------------------------------------- */
+.view-switch { display: flex; gap: 2px; padding: 2px; border: 1px solid var(--border); border-radius: 9px; background: var(--panel-2); }
+.view-switch button { padding: 4px 12px; border: 0; border-radius: 7px; background: transparent; color: var(--text-dim); font: inherit; font-size: 12px; cursor: pointer; }
+.view-switch button.on { background: var(--panel); color: var(--text); box-shadow: 0 1px 2px rgba(16, 24, 40, .10); }
+.chain-view { overflow: auto; padding: 18px 22px 40px; background: var(--bg); }
+.chain-summary { display: flex; flex-wrap: wrap; gap: 18px; margin-bottom: 16px; padding: 12px 16px; background: var(--panel); border: 1px solid var(--border); border-radius: 12px; }
+.chain-stat { color: var(--text-dim); font-size: 12px; }
+.chain-stat b { color: var(--text); font-size: 15px; font-variant-numeric: tabular-nums; margin-right: 4px; }
+.chain-lane { margin-bottom: 18px; padding: 16px 18px; background: var(--panel); border: 1px solid var(--border); border-radius: 12px; }
+.chain-head { display: flex; align-items: baseline; gap: 10px; }
+.chain-head h2 { margin: 0; font-size: 14px; font-weight: 600; }
+.chain-meta { color: var(--text-faint); font-size: 12px; }
+.chain-desc { margin: 6px 0 0; color: var(--text-dim); }
+.chain-steps { list-style: none; margin: 14px 0 0; padding: 0; }
+.chain-step { position: relative; margin: 0 0 0 14px; padding: 0 0 0 18px; border-left: 2px solid var(--border); }
+.chain-step:last-child { border-left-color: transparent; }
+.step-head { display: flex; align-items: baseline; flex-wrap: wrap; gap: 8px; }
+.http { padding: 1px 7px; border-radius: 5px; font: 600 11px/1.6 var(--mono); color: #fff; background: var(--k-entry); }
+.method-get { background: #2f8f6f; }
+.method-post { background: #2f6feb; }
+.method-put, .method-patch { background: #c2571b; }
+.method-delete { background: #b23a6b; }
+.step-path { font: 12px/1.6 var(--mono); color: var(--text); }
+.step-name { color: var(--text-dim); font-size: 12px; }
+.step-summary { margin: 6px 0 0; color: var(--text-dim); }
+.step-rules { margin: 8px 0 0; padding-left: 16px; }
+.step-rules li { margin-bottom: 3px; color: var(--text-dim); }
+.rule-title { color: var(--text); font-weight: 600; }
+.rule-text { display: block; color: var(--text-dim); }
+.rule-site, .chain-node-site, .seam-site, .cand-site { color: var(--text-faint); font: 11px var(--mono); }
+.chain-node-site { margin-left: 4px; }
+.step-code { margin: 8px 0 0; color: var(--text-dim); font-size: 12px; line-height: 1.9; }
+.step-code-label { display: inline-block; margin-right: 6px; padding: 0 6px; border-radius: 5px; background: var(--panel-2); color: var(--text-faint); font-size: 11px; }
+.step-code code { margin-right: 2px; font: 11px var(--mono); color: var(--text); }
+.chain-more { color: var(--text-faint); font-size: 11px; }
+.step-gap, .chain-gap { margin: 6px 0 0; color: #c2571b; font-size: 12px; }
+.step-gap::before { content: "! "; }
+.chain-gap::before { content: "! "; }
+.seam { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px; margin: 8px 0 14px; padding: 7px 12px; border-radius: 8px; background: var(--panel-2); font-size: 12px; }
+.seam::before { content: "↓"; color: var(--text-faint); }
+.seam-kind { padding: 1px 7px; border-radius: 5px; background: var(--accent-soft); color: var(--accent); font-size: 11px; }
+.seam-none .seam-kind { background: rgba(194, 87, 27, .12); color: #c2571b; }
+.seam-source { font: 11px var(--mono); color: var(--text); }
+.seam-status { color: var(--text-faint); font-size: 11px; }
+.seam-detail { width: 100%; margin: 2px 0 0; color: var(--text-dim); }
+.chain-candidates { padding: 16px 18px; background: var(--panel); border: 1px solid var(--border); border-radius: 12px; }
+.chain-candidates h2 { margin: 0; font-size: 14px; font-weight: 600; }
+.chain-hint { margin: 6px 0 0; color: var(--text-dim); }
+.candidate-list { list-style: none; margin: 12px 0 0; padding: 0; }
+.candidate { margin-bottom: 10px; padding: 10px 12px; border: 1px solid var(--border); border-radius: 9px; background: var(--panel-2); }
+.cand-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px; }
+.cand-kind { padding: 1px 7px; border-radius: 5px; background: var(--accent-soft); color: var(--accent); font-size: 11px; }
+.candidate-missing .cand-kind { background: rgba(194, 87, 27, .12); color: #c2571b; }
+.cand-head code { font: 12px var(--mono); }
+.cand-arrow { color: var(--text-faint); }
+.cand-source { font: 11px var(--mono); color: var(--text-dim); }
+.cand-reason { margin: 6px 0 0; }
+.cand-action { margin: 4px 0 0; color: var(--text-dim); }
+.chain-empty, .chain-unchained { margin: 10px 0 0; color: var(--text-dim); }
+.chain-unchained code { font: 12px var(--mono); color: var(--text); }
 `
 
 const SCRIPT = String.raw`
@@ -550,6 +614,24 @@ const SCRIPT = String.raw`
     if (!canvas) return
     event.preventDefault(); zoomBy(event.deltaY < 0 ? 1.12 : 0.89, event.clientX, event.clientY)
   }
+  function setupViewSwitch() {
+    const switchEl = byId('view-switch')
+    if (!switchEl) return
+    const graphView = byId('graph-view')
+    const chainView = byId('chain-view')
+    if (!graphView || !chainView) return
+    const buttons = switchEl.querySelectorAll('button')
+    function show(name) {
+      for (let i = 0; i < buttons.length; i++) {
+        buttons[i].classList.toggle('on', buttons[i].getAttribute('data-view') === name)
+      }
+      graphView.hidden = name !== 'graph'
+      chainView.hidden = name !== 'chain'
+    }
+    for (let i = 0; i < buttons.length; i++) {
+      buttons[i].addEventListener('click', function () { show(this.getAttribute('data-view')) })
+    }
+  }
   function init() {
     const titleEl = byId('page-title')
     if (titleEl) titleEl.textContent = str(page.title) || '业务图谱 · Business Graph'
@@ -557,6 +639,7 @@ const SCRIPT = String.raw`
     if (subtitleEl) { subtitleEl.textContent = str(page.subtitle); subtitleEl.hidden = !str(page.subtitle) }
     const projectEl = byId('project-label')
     if (projectEl) { projectEl.textContent = str(page.projectLabel); projectEl.hidden = !str(page.projectLabel) }
+    setupViewSwitch()
     if (!nodes.length) {
       if (emptyState) emptyState.hidden = false
       if (statsEl) statsEl.textContent = '0 个节点 · 0 条关系'
@@ -617,6 +700,11 @@ export function renderGraphHtml(graph: GraphDocument, options?: HtmlOptions): st
   const pageJson = escapeForScript(safeStringify({ title, subtitle, projectLabel }))
   const graphJson = escapeForScript(safeStringify(document_))
 
+  const chainHtml = opts.chains ? renderChainViewHtml(opts.chains) : ''
+  const switchHtml = chainHtml
+    ? '<div class="view-switch" id="view-switch"><button type="button" data-view="graph" class="on">图谱</button><button type="button" data-view="chain">业务链</button></div>'
+    : ''
+
   return `<!doctype html>
 <html lang="zh-CN">
 <head>
@@ -638,11 +726,12 @@ ${STYLE}
       </div>
     </div>
     <div class="topmeta">
+      ${switchHtml}
       <span class="project" id="project-label"></span>
       <span class="stats" id="stats"></span>
     </div>
   </header>
-  <main class="body">
+  <main class="body" id="graph-view">
     <aside class="sidebar">
       <div class="side-section">
         <label class="search"><input id="search-input" type="search" placeholder="搜索标签、ID、文件或说明" autocomplete="off"></label>
@@ -679,6 +768,7 @@ ${STYLE}
       </div>
     </section>
   </main>
+  ${chainHtml ? `<section class="chain-view" id="chain-view" hidden>\n${chainHtml}\n</section>` : ''}
 </div>
 <script type="application/json" id="page-data">${pageJson}</script>
 <script type="application/json" id="graph-data">${graphJson}</script>
