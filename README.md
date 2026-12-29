@@ -102,6 +102,65 @@ symbol(_evaluate_rule) ──symbol_reads_resource──▶ resource(file:rules)
 The evidence travels with the binding, so a later assessment can check the claim instead of
 trusting it.
 
+## The business chain
+
+A product is rarely one endpoint. It is a line of work: read the rules, decide, place the order.
+The entries that carry the same `product` name are **one chain**, and the seams between them
+decide the order.
+
+A chain is not stored. It is what the profiles and the bindings look like when they are read
+together, so it cannot drift away from the facts:
+
+```text
+  监控规则                                    模拟盘
+  ─────────────────────────────────  ─────────────────────────────────
+  GET  /api/monitor-rules      ──┐
+                                 │  规则命中后下单
+  POST /api/simulations        ──┘
+```
+
+The seam between two steps is one of three kinds:
+
+| Seam | What it means |
+| --- | --- |
+| `data` | The two entries touch the same data, and a binding says which one writes it |
+| `code` | The two entries stand next to each other in the code, or one reaches the other |
+| `link` | A person decided that the two chains are one |
+
+### The pairs that look like one thing
+
+`business-graph seams` lists the pairs that should probably be joined but are not:
+
+| Kind | The judgement |
+| --- | --- |
+| `data` | The two entries move the same data, and no binding says which one writes it |
+| `code` | The two entries stand next to each other in the code (a shared handler, adjacent files) |
+| `chain` | Two steps of the same chain, with nothing written between them |
+
+The tool says where to look; it does not decide what the relation means.
+
+### Asking for two chains to be joined
+
+Joining two chains is a request that waits for a person:
+
+```bash
+business-graph propose link 监控规则 模拟盘 --reason "规则命中后下单"
+business-graph proposals                     # what waits for a decision
+business-graph approve <id>                  # one of them
+business-graph approve --all                 # all of them
+business-graph reject <id>                   # refuse one
+```
+
+A request becomes a proposal — a row with the two chains, the reason, the evidence and a status.
+Nothing is joined until the request is approved; a refused pair is remembered, so it is not
+offered again as a candidate. The first decision stands.
+
+The exported page carries the same thing: every chain has a box that lists the other chains and a
+**连接** button, and the page lists the requests that wait for a decision with the exact command
+line to approve or refuse them. `business-graph serve` serves that page live, and the button
+posts the request to the local server, so a decision made in another terminal shows up on the
+next reload.
+
 ## Judging a round, and knowing what is still dark
 
 Two pieces of the engine exist for the handover loop itself.
@@ -191,6 +250,14 @@ business-graph bind --method GET --path /api/alerts \
   --target backend/app/strategy/monitor.py:1194:_match_strategy \
   --evidence "表里 12 条规则，4 条 type=ladder" --evidence-kind query
 business-graph bindings                                # the relations that are known
+business-graph chains                                   # the business chains of the project
+business-graph chain 监控规则                           # one chain: its steps, seams and gaps
+business-graph seams                                    # the pairs that look like one thing
+business-graph propose link 监控规则 模拟盘 --reason "规则命中后下单"   # ask to join two chains
+business-graph proposals                                # the requests that wait for a decision
+business-graph approve --all                            # approve them, all at once
+business-graph reject <id>                              # refuse one
+business-graph serve --port 7317                        # the page, live, with a connect button
 business-graph list                                   # the entries that are known
 business-graph export --out ./graph                   # index.html + graph.json + paths.md
 ```

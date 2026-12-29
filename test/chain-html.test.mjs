@@ -143,4 +143,48 @@ describe('the chain axis', () => {
     assert.equal(html.includes('<img src=x'), false)
     assert.match(html, /&lt;script&gt;/)
   })
+
+  it('offers the other chains of the project, and nothing else', () => {
+    const other = chain()
+    other.name = '模拟盘'
+    other.id = 'p1:chain:模拟盘'
+    const html = renderChainViewHtml({
+      chains: [chain(), other],
+      unchained: [],
+      candidates: [],
+    })
+    // The box of 监控规则 lists 模拟盘, and not itself.
+    const box = html.slice(html.indexOf('data-chain="监控规则"'))
+    const select = box.slice(0, box.indexOf('</select>'))
+    assert.match(select, /<option value="模拟盘">模拟盘<\/option>/)
+    assert.equal(select.includes('value="监控规则"'), false)
+  })
+
+  it('lists the connection requests that wait for a decision', () => {
+    const html = renderChainViewHtml({
+      chains: [],
+      unchained: [],
+      candidates: [],
+      proposals: [
+        {
+          id: 'p-1',
+          projectId: 'p1',
+          kind: 'chain_link',
+          from: { method: 'GET', path: '/api/rules', product: '规则' },
+          to: { method: 'POST', path: '/api/orders', product: '下单' },
+          reason: '规则命中后下单',
+          evidence: [],
+          status: 'pending',
+          createdAt: '2026-12-29T00:00:00.000Z',
+          decidedAt: null,
+          actor: 'cli',
+        },
+      ],
+    })
+    assert.match(html, /连接审批/)
+    assert.match(html, /待审批/)
+    assert.match(html, /规则命中后下单/)
+    assert.match(html, /business-graph approve p-1/)
+    assert.match(html, /business-graph reject p-1/)
+  })
 })

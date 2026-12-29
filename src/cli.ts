@@ -20,6 +20,8 @@ import type { EntryImpact, PathsResult, ReviewItem } from './query.js'
 import { buildCoverageMap } from './coverage.js'
 import type { BusinessChain } from './chain.js'
 import type { ChainView } from './chain-html.js'
+import { renderGraphHtml } from './html.js'
+import { startChainServer } from './serve.js'
 import { KnowledgeStore } from './store.js'
 import { GraphService } from './service.js'
 import type {
@@ -27,6 +29,7 @@ import type {
   BindingMode,
   BindingSourceKind,
   BindingTarget,
+  ProposalStatus,
   RuleKind,
 } from './protocol.js'
 import { RULE_KINDS } from './protocol.js'
@@ -51,11 +54,12 @@ export const VERSION = CORE_VERSION
  */
 export async function runCli(options: CliOptions): Promise<number> {
   const { argv } = options
-  const command = argv[0] && !argv[0].startsWith('-') ? argv[0] : 'help'
-  const rest = argv[0] && !argv[0].startsWith('-') ? argv.slice(1) : argv
-
-  const flags = parseFlags(rest)
+  // The flags may stand before the command or after it: the command is the
+  // first word that is not a flag, wherever it stands.
+  const flags = parseFlags(argv)
   const positional = flags.positional
+  const command = positional.length > 0 ? positional[0] : flags.switches.has('version') ? 'version' : 'help'
+  const rest = positional.slice(1)
 
   try {
     switch (command) {
@@ -73,11 +77,11 @@ export async function runCli(options: CliOptions): Promise<number> {
       case 'catalog':
         return await commandCatalog(options, flags)
       case 'analyze':
-        return await commandAnalyze(options, flags, positional)
+        return await commandAnalyze(options, flags, rest)
       case 'resolve':
-        return await commandResolve(options, flags, positional)
+        return await commandResolve(options, flags, rest)
       case 'paths':
-        return await commandPaths(options, flags, positional)
+        return await commandPaths(options, flags, rest)
       case 'confirm':
         return await commandConfirm(options, flags)
       case 'review':
@@ -85,7 +89,7 @@ export async function runCli(options: CliOptions): Promise<number> {
       case 'coverage':
         return await commandCoverage(options, flags)
       case 'alias':
-        return await commandAlias(options, flags, positional)
+        return await commandAlias(options, flags, rest)
       case 'aliases':
         return await commandAliases(options, flags)
       case 'bind':
@@ -95,9 +99,19 @@ export async function runCli(options: CliOptions): Promise<number> {
       case 'chains':
         return await commandChains(options, flags)
       case 'chain':
-        return await commandChain(options, flags, positional)
+        return await commandChain(options, flags, rest)
       case 'seams':
         return await commandSeams(options, flags)
+      case 'propose':
+        return await commandPropose(options, flags, rest)
+      case 'proposals':
+        return await commandProposals(options, flags)
+      case 'approve':
+        return await commandDecide(options, flags, rest, 'approved')
+      case 'reject':
+        return await commandDecide(options, flags, positional, 'rejected')
+      case 'serve':
+        return await commandServe(options, flags)
       case 'list':
         return await commandList(options, flags)
       case 'export':
@@ -125,6 +139,60 @@ interface Flags {
   switches: Set<string>
 }
 
+/**
+ * The flags that carry a value. Everything else is a switch.
+ *
+ * The list matters: `--json list` must not swallow the name of the command,
+ * and `--home /tmp/x chains` must not turn the command into a flag value.
+ */
+const VALUE_FLAGS = new Set([
+  'actor',
+  'candidates',
+  'chain',
+  'contains',
+  'decision',
+  'depth',
+  'evidence',
+  'evidence-kind',
+  'file',
+  'from-method',
+  'from-path',
+  'home',
+  'host',
+  'items',
+  'kind',
+  'label',
+  'limit',
+  'line',
+  'method',
+  'mode',
+  'note',
+  'out',
+  'path',
+  'port',
+  'product',
+  'project',
+  'reason',
+  'rule-id',
+  'site-symbol',
+  'source',
+  'source-detail',
+  'source-kind',
+  'statement',
+  'status',
+  'summary',
+  'target',
+  'term',
+  'title',
+  'to-method',
+  'to-path',
+])
+
+/**
+ * Read the flags out of the words the user typed.
+ *
+ * @returns the flags, the switches, and the words that are neither.
+ */
 function parseFlags(argv: string[]): Flags {
   const positional: string[] = []
   const values = new Map<string, string>()
@@ -151,7 +219,7 @@ function parseFlags(argv: string[]): Flags {
       continue
     }
     const next = argv[index + 1]
-    if (next && !next.startsWith('--')) {
+    if (VALUE_FLAGS.has(body) && next && !next.startsWith('--')) {
       remember(body, next)
       index += 1
     } else {
@@ -798,10 +866,212 @@ async function commandBindings(options: CliOptions, flags: Flags): Promise<numbe
 }
 
 /**
+ * Ask for two chains to be joined.
+ *
+ * The request waits for a decision: `approve` says yes, `reject` says no.
+ */
+async function commandPropose(
+  options: CliOptions,
+  flags: Flags,
+  positional: string[],
+): Promise<number> {
+  const kind = positional[0] ?? 'link'
+  if (kind !== 'link') {
+    throw new Error('usage: business-graph propose link <chain A> <chain B> [--reason <text>] [--evidence <file:line>] [--from-method <METHOD> --from-path <PATH>] [--to-method <METHOD> --to-path <PATH>]')
+  }
+  const from = positional[1]
+  const to = positional[2]
+  if (!from || !to) {
+    throw new Error('usage: business-graph propose link <chain A> <chain B> [--reason <text>] [--evidence <file:line>] [--from-method <METHOD> --from-path <PATH>] [--to-method <METHOD> --to-path <PATH>]')
+  }
+
+  const context = openContext(options, flags)
+  try {
+    const root = resolveRoot(context, options)
+    const service = new GraphService({
+      store: context.store,
+      codeGraph: context.codeGraph,
+      defaultProjectRoot: root,
+    })
+    const result = await service.proposeLink(root, {
+      from,
+      to,
+      fromEntry: readEntryFlags(flags, 'from-method', 'from-path'),
+      toEntry: readEntryFlags(flags, 'to-method', 'to-path'),
+      reason: flagString(flags, 'reason'),
+      evidence: flagList(flags, 'evidence') ?? [],
+      actor: flagString(flags, 'actor') ?? 'cli',
+    })
+    const proposal = result.proposal
+    const lines = [
+      `proposed: ${proposal.from.product || proposal.from.method} → ${proposal.to.product || proposal.to.method}`,
+      `  id: ${proposal.id}`,
+      `  from: ${proposal.from.method} ${proposal.from.path}`,
+      `  to:   ${proposal.to.method} ${proposal.to.path}`,
+      ...(proposal.reason ? [`  why:  ${proposal.reason}`] : []),
+      `  approve it with: business-graph approve ${proposal.id}`,
+      ...result.warnings.map((warning) => `! ${warning}`),
+    ]
+    emit(context, options, lines.join('\n'), result)
+    return 0
+  } finally {
+    context.database.close()
+  }
+}
+
+/** The proposals that wait for a decision. */
+async function commandProposals(options: CliOptions, flags: Flags): Promise<number> {
+  const context = openContext(options, flags)
+  try {
+    const root = resolveRoot(context, options)
+    const service = new GraphService({
+      store: context.store,
+      codeGraph: context.codeGraph,
+      defaultProjectRoot: root,
+    })
+    const result = await service.proposals(root, {
+      status: (flagString(flags, 'status') ?? 'all') as ProposalStatus | 'all',
+      product: flagString(flags, 'chain'),
+    })
+    const lines = result.proposals.map((proposal) =>
+      [
+        `[${proposal.status}] ${proposal.id}`,
+        `  ${proposal.from.product || '?'} ${proposal.from.method} ${proposal.from.path}`,
+        `  → ${proposal.to.product || '?'} ${proposal.to.method} ${proposal.to.path}`,
+        ...(proposal.reason ? [`  why: ${proposal.reason}`] : []),
+        ...(proposal.status === 'pending'
+          ? [`  approve: business-graph approve ${proposal.id}`]
+          : []),
+      ].join('\n'),
+    )
+    for (const warning of result.warnings) lines.push(`! ${warning}`)
+    emit(context, options, lines.join('\n\n') || 'no proposal yet', result)
+    return 0
+  } finally {
+    context.database.close()
+  }
+}
+
+/** Decide one or more proposals. */
+async function commandDecide(
+  options: CliOptions,
+  flags: Flags,
+  positional: string[],
+  decision: 'approved' | 'rejected',
+): Promise<number> {
+  const context = openContext(options, flags)
+  try {
+    const root = resolveRoot(context, options)
+    const service = new GraphService({
+      store: context.store,
+      codeGraph: context.codeGraph,
+      defaultProjectRoot: root,
+    })
+    const result = await service.decideProposals(root, positional, decision, {
+      all: flagSwitch(flags, 'all'),
+      product: flagString(flags, 'chain'),
+    })
+    const lines = [
+      ...result.decided.map(
+        (proposal) =>
+          `${decision}: ${proposal.id}  ${proposal.from.product || '?'} → ${proposal.to.product || '?'}`,
+      ),
+      ...result.skipped.map((skipped) => `skipped: ${skipped.id} — ${skipped.reason}`),
+      ...(result.decided.length === 0 && result.skipped.length === 0
+        ? ['nothing to decide']
+        : []),
+      ...result.warnings.map((warning) => `! ${warning}`),
+    ]
+    emit(context, options, lines.join('\n'), result)
+    return result.decided.length > 0 ? 0 : 1
+  } finally {
+    context.database.close()
+  }
+}
+
+/** Read one entry out of a method/path flag pair. */
+function readEntryFlags(
+  flags: Flags,
+  methodName: string,
+  pathName: string,
+): { method: string; path: string } | undefined {
+  const method = flagString(flags, methodName)
+  const path = flagString(flags, pathName)
+  if (!method || !path) return undefined
+  return { method, path }
+}
+
+/**
+ * Serve the chain view, live, with one door for the connect button.
+ *
+ * The page on disk is a document. This is the same page with a door: it reads
+ * the knowledge base on every request, so an approval made in another terminal
+ * shows up on the next reload.
+ */
+async function commandServe(options: CliOptions, flags: Flags): Promise<number> {
+  const context = openContext(options, flags)
+  const root = resolveRoot(context, options)
+  const service = new GraphService({
+    store: context.store,
+    codeGraph: context.codeGraph,
+    defaultProjectRoot: root,
+  })
+
+  const renderPage = async (): Promise<string> => {
+    const { graph } = buildGraph(context.store, { projectRoot: root })
+    const listed = await service.chains(root, {})
+    const seams = await service.seams(root, {})
+    const proposals = await service.proposals(root, { status: 'all' })
+    const chains: ChainView = {
+      chains: listed.chains,
+      unchained: listed.unchained,
+      candidates: seams.candidates,
+      proposals: proposals.proposals,
+    }
+    return renderGraphHtml(graph, {
+      title: flagString(flags, 'title'),
+      chains,
+    })
+  }
+
+  const server = await startChainServer({
+    host: flagString(flags, 'host'),
+    port: flagNumber(flags, 'port'),
+    renderPage,
+    listProposals: async () => (await service.proposals(root, { status: 'all' })).proposals,
+    propose: async (request) => {
+      const result = await service.proposeLink(root, {
+        from: request.from,
+        to: request.to,
+        reason: request.reason,
+        evidence: request.evidence,
+        actor: 'page',
+      })
+      return result.proposal
+    },
+    log: (message) => options.stderr(`${message}\n`),
+  })
+
+  options.stdout(`serving the chain view on ${server.url}\n`)
+  options.stdout('press ctrl-c to stop\n')
+
+  await new Promise<void>((resolve) => {
+    const stop = (): void => {
+      void server.close().then(() => resolve())
+    }
+    process.once('SIGINT', stop)
+    process.once('SIGTERM', stop)
+  })
+  context.database.close()
+  return 0
+}
+
+/**
  * Print one chain as an axis: the steps, and the seams between them.
  */
 function formatChain(chain: BusinessChain): string {
   const lines = [`${chain.name}  (${chain.steps.length} steps, ${chain.seams.length} seams)`]
+  if (chain.summary) lines.push(`  ${chain.summary}`)
   for (let index = 0; index < chain.steps.length; index += 1) {
     const step = chain.steps[index]
     lines.push(`  ${step.order}. ${step.method.padEnd(6)} ${step.path}  ${step.title || '(无标题)'}`)
@@ -828,6 +1098,13 @@ function formatChain(chain: BusinessChain): string {
     for (const gap of step.gaps) {
       lines.push(`     ! ${gap.message}`)
     }
+  }
+  for (const link of chain.links) {
+    const arrow = link.direction === 'out' ? '→' : '←'
+    const where = link.other.path ? ` ${link.other.method} ${link.other.path}` : ''
+    lines.push(`  ${arrow} 和「${link.chain}」接在一起${where}`)
+    if (link.detail) lines.push(`     ${link.detail}`)
+    if (link.proposalId) lines.push(`     （来自连接申请 ${link.proposalId}）`)
   }
   for (const gap of chain.gaps) {
     lines.push(`! ${gap.message}`)
@@ -1024,10 +1301,12 @@ async function commandExport(
       })
       const listed = await service.chains(root, {})
       const seams = await service.seams(root, {})
+      const proposals = await service.proposals(root, { status: 'all' })
       chains = {
         chains: listed.chains,
         unchained: listed.unchained,
         candidates: seams.candidates,
+        proposals: proposals.proposals,
       }
       chainWarnings.push(...listed.warnings, ...seams.warnings)
     } catch (error) {
@@ -1099,6 +1378,11 @@ function printHelp(options: CliOptions): void {
       '  chains [--product <name>]            列出业务链：接口按业务名排成一条链',
       '  chain <name>                         看一条链：每一步的代码、缝和空缺',
       '  seams                                列出还没接上的接口对：它们可能是一件事的两半',
+      '  propose link <链 A> <链 B>             申请把两条业务链连起来（等审批）',
+      '  proposals [--status <s>] [--chain <name>]  列出连接申请',
+      '  approve [<id> ...] [--all] [--chain <name>]  通过连接申请',
+      '  reject [<id> ...] [--all] [--chain <name>]   否决连接申请',
+      '  serve [--port <n>]                    起一个本地页面，链上可点「连接」提交申请',
       '  list                                 列出已知入口',
       '  export [--out <dir>] [--term <term>] 导出 index.html / graph.json / paths.md',
       '',

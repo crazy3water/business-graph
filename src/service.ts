@@ -17,11 +17,13 @@ import type {
   BindingSource,
   BindingTarget,
   BranchCoverage,
+  ChainLinkProposal,
   ChainStep,
   CoverageMap,
   CoverageWarning,
   ProfileStatus,
   ProjectInfo,
+  ProposalStatus,
   RuleKind,
   RuntimeBinding,
   SourceRef,
@@ -114,6 +116,54 @@ export interface ChainDetailResult {
 export interface SeamResult {
   project: ProjectInfo
   candidates: SeamCandidate[]
+  warnings: string[]
+}
+
+/** What to ask for when two chains should be joined. */
+export interface ProposeLinkInput {
+  /** The chain that comes first, by name. */
+  from: string
+  /** The chain that comes after, by name. */
+  to: string
+  /** The entry of the first chain that hands the result over. */
+  fromEntry?: { method: string; path: string }
+  /** The entry of the second chain that picks the result up. */
+  toEntry?: { method: string; path: string }
+  /** One sentence: why the two chains should be joined. */
+  reason?: string
+  /** Where the relation was seen, as `file:line`. */
+  evidence?: string[]
+  /** Who asks for it. */
+  actor?: string
+}
+
+/**
+ * The result of asking for two chains to be joined.
+ */
+export interface ProposalResult {
+  project: ProjectInfo
+  proposal: ChainLinkProposal
+  warnings: string[]
+}
+
+/**
+ * The result of reading the proposals.
+ */
+export interface ProposalListResult {
+  project: ProjectInfo
+  proposals: ChainLinkProposal[]
+  warnings: string[]
+}
+
+/**
+ * The result of deciding one or more proposals.
+ */
+export interface DecisionResult {
+  project: ProjectInfo
+  /** The proposals that were decided. */
+  decided: ChainLinkProposal[]
+  /** The proposals that were not decided, and why. */
+  skipped: { id: string; reason: string }[]
   warnings: string[]
 }
 
@@ -734,6 +784,150 @@ export class GraphService {
       options,
     )
     return { project, candidates, warnings }
+  }
+
+  /**
+   * Ask for two chains to be joined.
+   *
+   * The request waits for a decision: the tool does not join anything on its
+   * own. When no entry is named, the last step of the first chain and the
+   * first step of the second one are used — the place where the result is
+   * handed over is where the two chains meet.
+   */
+  async proposeLink(rootPath: string, input: ProposeLinkInput): Promise<ProposalResult> {
+    const root = resolve(rootPath)
+    const project = this.requireProject(root)
+    const warnings: string[] = []
+    const chains = await buildChains(
+      {
+        store: this.store,
+        codeGraph: this.codeGraph,
+        projectRoot: root,
+        projectId: project.id,
+      },
+      { skipCode: true },
+    )
+
+    const fromChain = this.findChain(chains, input.from)
+    const toChain = this.findChain(chains, input.to)
+    if (!fromChain) throw new Error(`there is no chain named ${input.from}`)
+    if (!toChain) throw new Error(`there is no chain named ${input.to}`)
+    if (fromChain.name === toChain.name) {
+      throw new Error(`${fromChain.name} and ${toChain.name} are the same chain`)
+    }
+
+    const fromEntry = input.fromEntry
+      ? this.findEntry(fromChain, input.fromEntry)
+      : fromChain.steps[fromChain.steps.length - 1]
+    const toEntry = input.toEntry
+      ? this.findEntry(toChain, input.toEntry)
+      : toChain.steps[0]
+    if (!fromEntry) throw new Error(`${fromChain.name} has no step to start from`)
+    if (!toEntry) throw new Error(`${toChain.name} has no step to end at`)
+
+    const proposal = this.store.saveProposal({
+      projectId: project.id,
+      kind: 'chain_link',
+      from: {
+        method: fromEntry.method,
+        path: fromEntry.path,
+        product: fromChain.name,
+      },
+      to: {
+        method: toEntry.method,
+        path: toEntry.path,
+        product: toChain.name,
+      },
+      reason: input.reason ?? '',
+      evidence: input.evidence ?? [],
+      actor: input.actor ?? 'user',
+    })
+    return { project, proposal, warnings }
+  }
+
+  /** The proposals of a project, newest first. */
+  async proposals(
+    rootPath: string,
+    query: { status?: ProposalStatus | 'all'; product?: string } = {},
+  ): Promise<ProposalListResult> {
+    const root = resolve(rootPath)
+    const project = this.requireProject(root)
+    const proposals = this.store.listProposals({
+      projectId: project.id,
+      status: query.status ?? 'all',
+      product: query.product,
+    })
+    return { project, proposals, warnings: [] }
+  }
+
+  /**
+   * Decide one or more proposals.
+   *
+   * An approved proposal joins the two chains: the relation becomes one of the
+   * seams the chains are built from. A rejected one is remembered, so the same
+   * pair is not proposed again. Nothing is decided twice — the first decision
+   * stands.
+   */
+  async decideProposals(
+    rootPath: string,
+    ids: string[],
+    decision: 'approved' | 'rejected',
+    options: { all?: boolean; product?: string } = {},
+  ): Promise<DecisionResult> {
+    const root = resolve(rootPath)
+    const project = this.requireProject(root)
+    const wanted = ids.map((id) => id.trim()).filter(Boolean)
+    const candidates = this.store.listProposals({
+      projectId: project.id,
+      status: 'pending',
+      product: options.product,
+    })
+    const targets = options.all
+      ? candidates
+      : candidates.filter((proposal) => wanted.includes(proposal.id))
+
+    const decided: ChainLinkProposal[] = []
+    const skipped: { id: string; reason: string }[] = []
+    for (const proposal of targets) {
+      const result = this.store.decideProposal(proposal.id, decision)
+      if (!result) {
+        skipped.push({ id: proposal.id, reason: 'the proposal is gone' })
+        continue
+      }
+      if (result.status === decision) decided.push(result)
+      else skipped.push({ id: proposal.id, reason: `already ${result.status}` })
+    }
+    for (const id of wanted) {
+      if (targets.some((proposal) => proposal.id === id)) continue
+      skipped.push({ id, reason: 'no pending proposal with this id' })
+    }
+    return { project, decided, skipped, warnings: [] }
+  }
+
+  /** One chain by name, or by the part of the name a person knows. */
+  private findChain(chains: BusinessChain[], name: string): BusinessChain | null {
+    const wanted = name.trim()
+    if (!wanted) return null
+    return (
+      chains.find((chain) => chain.name === wanted) ??
+      chains.find((chain) => chain.id === wanted) ??
+      chains.find((chain) => chain.name.includes(wanted)) ??
+      null
+    )
+  }
+
+  /** One step of a chain, by route. */
+  private findEntry(
+    chain: BusinessChain,
+    entry: { method: string; path: string },
+  ): BusinessChain['steps'][number] | null {
+    const method = entry.method.trim().toUpperCase()
+    const path = entry.path.trim()
+    return (
+      chain.steps.find(
+        (step) => step.method.toUpperCase() === method && step.path === path,
+      ) ?? null
+    )
   }
 
   /**

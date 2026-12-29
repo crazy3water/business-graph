@@ -19,6 +19,7 @@ import type {
   BindingMode,
   BindingSource,
   BusinessRule,
+  ChainLinkProposal,
   ChainStep,
   ProductEntry,
   ProfileStatus,
@@ -55,6 +56,8 @@ export type SeamKind =
   | 'code'
   /** One entry writes what the next one reads; a table, a file or a service decides. */
   | 'data'
+  /** One chain hands its result to another chain. */
+  | 'link'
 
 /** The join between two steps of a chain. */
 export interface Seam {
@@ -69,10 +72,33 @@ export interface Seam {
   site?: { file: string; line: number; symbol?: string }
   /** Where the second step picks it up. */
   siteTo?: { file: string; line: number; symbol?: string }
+  /** The chain on the other side, for a link seam. */
+  toChain?: string
+  /** The chain this link starts in, for a link seam. */
+  fromChain?: string
+  /** The proposal the link was decided in. */
+  proposalId?: string
   /** `candidate` until somebody confirmed the fact. */
   status: 'candidate' | 'confirmed'
   /** The binding the seam was read from, when there is one. */
   bindingId?: string
+}
+
+/** One chain joined to another. */
+export interface ChainLink {
+  /** The other chain. */
+  chain: string
+  /** Which way the relation goes. */
+  direction: 'in' | 'out'
+  /** The entry of this chain that is part of the relation. */
+  entry: { method: string; path: string; title: string }
+  /** The entry of the other chain. */
+  other: { method: string; path: string; title: string }
+  /** One sentence: what joins the two chains. */
+  detail: string
+  /** The proposal the decision was made in. */
+  proposalId?: string
+  status: 'candidate' | 'confirmed'
 }
 
 /** What a chain does not know yet. */
@@ -130,6 +156,8 @@ export interface BusinessChain {
   steps: BusinessStep[]
   /** Every seam inside the chain, not only the ones between neighbours. */
   seams: Seam[]
+  /** The other chains this one is joined to. */
+  links: ChainLink[]
   /** The files the chain touches. */
   files: string[]
   /** What the chain does not know yet. */
@@ -286,10 +314,16 @@ export async function collectFacts(
  * Find the joins between the entries.
  *
  * A data seam is a write and a read of the same table, file or service. A
- * code seam is one entry reaching the handler of another. Both are facts the
- * tool can read; whether they mean the same business is not decided here.
+ * code seam is one entry reaching the handler of another. A link seam is a
+ * relation a person decided on: the result of one chain is the input of
+ * another. All three are facts the tool can read; whether they mean the same
+ * business is not decided here.
  */
-export function findRelations(facts: EntryFacts[], bindings: RuntimeBinding[]): Relation[] {
+export function findRelations(
+  facts: EntryFacts[],
+  bindings: RuntimeBinding[],
+  proposals: ChainLinkProposal[] = [],
+): Relation[] {
   const byKey = new Map(facts.map((fact) => [fact.key, fact]))
   const relations: Relation[] = []
   const seen = new Set<string>()
@@ -357,6 +391,28 @@ export function findRelations(facts: EntryFacts[], bindings: RuntimeBinding[]): 
         break
       }
     }
+  }
+
+  // The relations a person decided on: the result of one chain is the input
+  // of another. They are facts about the product, not about the code, so they
+  // are read from the decisions and never guessed.
+  for (const proposal of proposals) {
+    if (proposal.status !== 'approved') continue
+    const from = `${proposal.from.method.toUpperCase()} ${proposal.from.path}`
+    const to = `${proposal.to.method.toUpperCase()} ${proposal.to.path}`
+    if (!byKey.has(from) || !byKey.has(to)) continue
+    const fromFact = byKey.get(from)!
+    const toFact = byKey.get(to)!
+    push(from, to, {
+      kind: 'link',
+      detail:
+        proposal.reason ||
+        `「${proposal.from.product || fromFact.entry.product}」的 ${fromFact.entry.title || from} 把结果交给「${proposal.to.product || toFact.entry.product}」的 ${toFact.entry.title || to}`,
+      toChain: proposal.to.product || (toFact.entry.product ?? '').trim(),
+      fromChain: proposal.from.product || (fromFact.entry.product ?? '').trim(),
+      proposalId: proposal.id,
+      status: 'confirmed',
+    })
   }
 
   return relations
@@ -442,13 +498,49 @@ export function assembleChain(
   product: string,
   group: EntryFacts[],
   relations: Relation[],
+  allFacts?: Map<string, EntryFacts>,
 ): BusinessChain {
   const keys = group.map((fact) => fact.key)
   const byKey = new Map(group.map((fact) => [fact.key, fact]))
+  const everyKey = allFacts ?? byKey
   const groupRelations = relations.filter(
     (relation) => keys.includes(relation.from) && keys.includes(relation.to),
   )
+  // The relations that leave this chain or come into it: one chain handing
+  // its result to another.
+  const linkRelations = relations.filter(
+    (relation) =>
+      relation.seam.kind === 'link' &&
+      (keys.includes(relation.from) || keys.includes(relation.to)),
+  )
   const order = orderEntries(keys, groupRelations)
+
+  const links: ChainLink[] = []
+  for (const relation of linkRelations) {
+    const outgoing = keys.includes(relation.from)
+    const own = byKey.get(outgoing ? relation.from : relation.to)!
+    const otherKey = outgoing ? relation.to : relation.from
+    const other = everyKey.get(otherKey) ?? byKey.get(otherKey)
+    links.push({
+      chain: outgoing
+        ? (relation.seam.toChain ?? (other?.entry.product ?? '').trim())
+        : (relation.seam.fromChain ?? (other?.entry.product ?? '').trim()),
+      direction: outgoing ? 'out' : 'in',
+      entry: {
+        method: own.entry.method,
+        path: own.entry.path,
+        title: own.entry.title,
+      },
+      other: {
+        method: other?.entry.method ?? otherKey,
+        path: other?.entry.path ?? '',
+        title: other?.entry.title ?? '',
+      },
+      detail: relation.seam.detail,
+      proposalId: relation.seam.proposalId,
+      status: relation.seam.status,
+    })
+  }
 
   const steps: BusinessStep[] = []
   const used = new Set<Relation>()
@@ -469,12 +561,21 @@ export function assembleChain(
           action: '用 `business bind` 记下这两个接口之间的关系，或者确认它们其实是两件事（给不同的 product）。',
         })
       }
-    } else if (group.length === 1) {
-      gaps.push({
-        kind: 'no_seam',
-        message: '这条链只有这一步：它还没有和别的接口接上。',
-        action: '给这个接口记一条 bind，或者把它归到一条更长的业务链上。',
-      })
+    } else {
+      // The chain may start with the result of another chain.
+      const incoming = linkRelations.find(
+        (relation) => relation.to === key && !keys.includes(relation.from),
+      )
+      if (incoming) {
+        seamIn = incoming.seam
+        used.add(incoming)
+      } else if (group.length === 1) {
+        gaps.push({
+          kind: 'no_seam',
+          message: '这条链只有这一步：它还没有和别的接口接上。',
+          action: '给这个接口记一条 bind，或者把它归到一条更长的业务链上。',
+        })
+      }
     }
 
     if (fact.steps.length === 0) {
@@ -540,12 +641,15 @@ export function assembleChain(
 
   const names = steps.map((step) => `${step.method} ${step.path}`).join(' → ')
   const confirmed = seams.filter((seam) => seam.status === 'confirmed').length
+  const otherChains = [...new Set(links.map((link) => link.chain).filter(Boolean))]
+  const linkNote =
+    otherChains.length > 0 ? ` 它和「${otherChains.join('」「')}」接在一起。` : ''
   const summary =
-    steps.length === 1
+    (steps.length === 1
       ? `${product}：只有 ${names} 这一步，还没有和别的接口接上。`
       : seams.length === 0
         ? `${product}：${names}。这一步之间还没有找到缝。`
-        : `${product}：${names}。${seams.length} 处缝把它们接起来，其中 ${confirmed} 处已经确认。`
+        : `${product}：${names}。${seams.length} 处缝把它们接起来，其中 ${confirmed} 处已经确认。`) + linkNote
 
   return {
     id: chainId(projectId, product),
@@ -554,6 +658,7 @@ export function assembleChain(
     summary,
     steps,
     seams,
+    links,
     files: [...files].sort(),
     gaps,
   }
@@ -571,11 +676,16 @@ export async function buildChains(
 ): Promise<BusinessChain[]> {
   const facts = await collectFacts(input, options)
   const bindings = input.store.listBindings({ projectId: input.projectId })
-  const relations = findRelations(facts, bindings)
+  const proposals = input.store.listProposals({
+    projectId: input.projectId,
+    status: 'approved',
+  })
+  const relations = findRelations(facts, bindings, proposals)
   const groups = groupByProduct(facts)
+  const everyKey = new Map(facts.map((fact) => [fact.key, fact]))
   const chains: BusinessChain[] = []
   for (const [product, group] of groups) {
-    chains.push(assembleChain(input.projectId, product, group, relations))
+    chains.push(assembleChain(input.projectId, product, group, relations, everyKey))
   }
   return chains
 }
@@ -600,6 +710,23 @@ export async function buildSeamCandidates(
   const candidates: SeamCandidate[] = []
   const seen = new Set<string>()
 
+  // A connection somebody refused is not offered again: the answer was
+  // "these are two things", and the tool believes it.
+  const refused = new Set(
+    input.store
+      .listProposals({ projectId: input.projectId, status: 'rejected' })
+      .map((proposal) => {
+        const from = `${proposal.from.method.toUpperCase()} ${proposal.from.path}`
+        const to = `${proposal.to.method.toUpperCase()} ${proposal.to.path}`
+        return `${from}|${to}`
+      }),
+  )
+  const wasRefused = (left: ChainEntry, right: ChainEntry): boolean => {
+    const from = `${left.method.toUpperCase()} ${left.path}`
+    const to = `${right.method.toUpperCase()} ${right.path}`
+    return refused.has(`${from}|${to}`) || refused.has(`${to}|${from}`)
+  }
+
   const refOf = (fact: EntryFacts): ChainEntry => ({
     method: fact.entry.method,
     path: fact.entry.path,
@@ -609,6 +736,7 @@ export async function buildSeamCandidates(
 
   const push = (candidate: SeamCandidate): void => {
     if (seen.has(candidate.id)) return
+    if (wasRefused(candidate.from, candidate.to)) return
     seen.add(candidate.id)
     candidates.push(candidate)
   }

@@ -11,6 +11,7 @@
  */
 
 import type { BusinessChain, ChainEntry, SeamCandidate } from './chain.js'
+import type { ChainLinkProposal } from './protocol.js'
 
 /** Everything the chain axis needs. */
 export interface ChainView {
@@ -20,6 +21,8 @@ export interface ChainView {
   unchained: ChainEntry[]
   /** The pairs that look like one chain but are not joined yet. */
   candidates: SeamCandidate[]
+  /** The connection requests that wait for a decision. */
+  proposals?: ChainLinkProposal[]
 }
 
 /** Escape text that is placed into the HTML document itself. */
@@ -42,6 +45,7 @@ function text(value: string | undefined | null): string {
 const SEAM_LABELS: Record<string, string> = {
   code: '代码',
   data: '数据',
+  link: '连接',
 }
 
 /** How a candidate kind is called in the view. */
@@ -49,6 +53,13 @@ const CANDIDATE_LABELS: Record<string, string> = {
   data: '同一份数据',
   code: '代码上相邻',
   missing: '链上没有缝',
+}
+
+/** How a proposal status is called in the view. */
+const PROPOSAL_LABELS: Record<string, string> = {
+  pending: '待审批',
+  approved: '已通过',
+  rejected: '已否决',
 }
 
 /** The name of a step: the title when there is one, the route otherwise. */
@@ -113,8 +124,34 @@ function renderStep(chain: BusinessChain, index: number): string {
   return lines.join('')
 }
 
+/**
+ * Render the form that asks for two chains to be joined.
+ *
+ * The page never joins anything by itself: the button asks for a connection,
+ * and the connection waits for a decision.
+ */
+function renderConnect(chain: BusinessChain, others: BusinessChain[]): string {
+  if (others.length === 0) return ''
+  const options = others
+    .map(
+      (other) =>
+        `<option value="${text(other.name)}">${text(other.name)}</option>`,
+    )
+    .join('')
+  return (
+    '<div class="chain-connect" data-chain="' +
+    text(chain.name) +
+    '">' +
+    '<label class="chain-connect-label">连接到</label>' +
+    `<select class="chain-select"><option value="">选择另一条业务链…</option>${options}</select>` +
+    '<button class="chain-connect-btn" type="button">连接</button>' +
+    '<span class="chain-msg" role="status"></span>' +
+    '</div>'
+  )
+}
+
 /** Render one chain as a lane. */
-function renderChain(chain: BusinessChain): string {
+function renderChain(chain: BusinessChain, others: BusinessChain[]): string {
   const lines: string[] = []
   const steps = chain.steps.length
   const seams = chain.seams.length
@@ -124,6 +161,7 @@ function renderChain(chain: BusinessChain): string {
       `<span class="chain-meta">${steps} 步 · ${seams} 缝</span></header>`,
   )
   if (chain.summary) lines.push(`<p class="chain-desc">${text(chain.summary)}</p>`)
+  lines.push(renderConnect(chain, others))
   lines.push('<ol class="chain-steps">')
   for (let index = 0; index < steps; index += 1) {
     lines.push(renderStep(chain, index))
@@ -172,6 +210,48 @@ function renderCandidates(candidates: SeamCandidate[]): string {
 }
 
 /**
+ * Render the connection requests that wait for a decision.
+ *
+ * The list is the agenda of the approval: every row says what is asked for,
+ * and the command that decides it.
+ */
+function renderProposals(proposals: ChainLinkProposal[]): string {
+  const lines: string[] = []
+  lines.push('<section class="chain-proposals">')
+  lines.push('<h2>连接审批</h2>')
+  if (proposals.length === 0) {
+    lines.push('<p class="chain-empty">没有待审批的连接。</p>')
+  } else {
+    lines.push(
+      '<p class="chain-hint">连接请求要有人点头才算数。命令行里可以一条条批，也可以一次批完：<code>business-graph approve --all</code>。</p>',
+    )
+    lines.push('<ol class="proposal-list">')
+    for (const proposal of proposals) {
+      const label = PROPOSAL_LABELS[proposal.status] ?? proposal.status
+      const from = proposal.from.product || proposal.from.path
+      const to = proposal.to.product || proposal.to.path
+      const command =
+        proposal.status === 'pending'
+          ? `business-graph approve ${proposal.id}   # 或者 business-graph reject ${proposal.id}`
+          : ''
+      lines.push(
+        `<li class="proposal proposal-${escapeHtml(proposal.status)}">` +
+          `<div class="prop-head"><span class="prop-id">${text(proposal.id)}</span>` +
+          `<span class="prop-status">${text(label)}</span></div>` +
+          `<p class="prop-arrow"><b>${text(from)}</b> <code>${text(proposal.from.method)} ${text(proposal.from.path)}</code>` +
+          ` <span class="prop-to">→</span> <b>${text(to)}</b> <code>${text(proposal.to.method)} ${text(proposal.to.path)}</code></p>` +
+          (proposal.reason ? `<p class="prop-reason">${text(proposal.reason)}</p>` : '') +
+          (command ? `<p class="prop-action"><code>${text(command)}</code></p>` : '') +
+          '</li>',
+      )
+    }
+    lines.push('</ol>')
+  }
+  lines.push('</section>')
+  return lines.join('')
+}
+
+/**
  * Render the chain axis of a project.
  *
  * The chain axis is the second view of the same page: the graph shows the
@@ -181,6 +261,7 @@ export function renderChainViewHtml(view: ChainView): string {
   const chains = view.chains ?? []
   const unchained = view.unchained ?? []
   const candidates = view.candidates ?? []
+  const proposals = view.proposals ?? []
   const stepCount = chains.reduce((total, chain) => total + chain.steps.length, 0)
   const seamCount = chains.reduce((total, chain) => total + chain.seams.length, 0)
 
@@ -191,6 +272,7 @@ export function renderChainViewHtml(view: ChainView): string {
   lines.push(`<span class="chain-stat"><b>${seamCount}</b> 处缝</span>`)
   lines.push(`<span class="chain-stat"><b>${unchained.length}</b> 个接口还没归链</span>`)
   lines.push(`<span class="chain-stat"><b>${candidates.length}</b> 对接口还没接上</span>`)
+  lines.push(`<span class="chain-stat"><b>${proposals.filter((p) => p.status === 'pending').length}</b> 个连接待审批</span>`)
   lines.push('</div>')
 
   if (chains.length === 0) {
@@ -199,7 +281,8 @@ export function renderChainViewHtml(view: ChainView): string {
     )
   }
   for (const chain of chains) {
-    lines.push(renderChain(chain))
+    const others = chains.filter((other) => other.name !== chain.name)
+    lines.push(renderChain(chain, others))
   }
 
   if (unchained.length > 0) {
@@ -210,5 +293,6 @@ export function renderChainViewHtml(view: ChainView): string {
   }
 
   lines.push(renderCandidates(candidates))
+  lines.push(renderProposals(proposals))
   return lines.join('\n')
 }

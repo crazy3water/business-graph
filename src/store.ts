@@ -24,11 +24,15 @@ import type {
   BindingSource,
   BindingSourceKind,
   BindingTarget,
+  ChainLinkProposal,
   ChainStep,
   CoverageState,
   DecisionCandidate,
   ProfileStatus,
   ProjectInfo,
+  ProposalEntry,
+  ProposalKind,
+  ProposalStatus,
   ReviewRecord,
   ReviewVerdict,
   RuleEvidence,
@@ -314,6 +318,75 @@ export interface BindingQuery {
   path?: string
   /** Restrict to one data source. */
   sourceName?: string
+}
+
+/** What to write into {@link KnowledgeStore.saveProposal}. */
+export interface SaveProposalInput {
+  /** The project the proposal belongs to. */
+  projectId: string
+  /** What the proposal asks for. */
+  kind?: ProposalKind
+  /** The entry of the first chain that hands the result over. */
+  from: ProposalEntry
+  /** The entry of the second chain that picks the result up. */
+  to: ProposalEntry
+  /** One sentence: why the two chains should be joined. */
+  reason?: string
+  /** Where the relation was seen, as `file:line`. */
+  evidence?: string[]
+  /** Who wrote the proposal. */
+  actor?: string
+}
+
+/** How to look proposals up. */
+export interface ProposalQuery {
+  /** Restrict to one project. */
+  projectId?: string
+  /** Restrict to one status; `all` asks for every one of them. */
+  status?: ProposalStatus | 'all'
+  /** Restrict to the proposals that touch one chain. */
+  product?: string
+}
+
+interface ProposalRow {
+  id: string
+  project_id: string
+  kind: string
+  from_method: string
+  from_path: string
+  from_product: string
+  to_method: string
+  to_path: string
+  to_product: string
+  reason: string
+  evidence: string
+  status: string
+  actor: string
+  created_at: number
+  decided_at: number | null
+}
+function toProposal(row: ProposalRow): ChainLinkProposal {
+  return {
+    id: row.id,
+    projectId: row.project_id,
+    kind: (row.kind as ProposalKind) ?? 'chain_link',
+    from: {
+      method: row.from_method,
+      path: row.from_path,
+      product: row.from_product,
+    },
+    to: {
+      method: row.to_method,
+      path: row.to_path,
+      product: row.to_product,
+    },
+    reason: row.reason,
+    evidence: parseJson<string[]>(row.evidence, []),
+    status: (row.status as ProposalStatus) ?? 'pending',
+    createdAt: new Date(row.created_at).toISOString(),
+    decidedAt: row.decided_at ? new Date(row.decided_at).toISOString() : null,
+    actor: row.actor,
+  }
 }
 
 interface BindingRow {
@@ -1093,6 +1166,137 @@ export class KnowledgeStore {
   /** Remove one binding. */
   deleteBinding(id: string): boolean {
     const info = this.db.prepare('DELETE FROM api_bindings WHERE id = ?').run(id)
+    return info.changes > 0
+  }
+
+  /**
+   * Store a proposal: a request to join two chains.
+   *
+   * The unique key is (project, from entry, to entry): asking twice for the
+   * same relation updates the request instead of piling up rows. A proposal
+   * that was already decided keeps its decision — asking again does not throw
+   * it open again.
+   */
+  saveProposal(input: SaveProposalInput): ChainLinkProposal {
+    const now = Date.now()
+    const fromMethod = (input.from?.method ?? '').trim().toUpperCase()
+    const fromPath = (input.from?.path ?? '').trim()
+    const toMethod = (input.to?.method ?? '').trim().toUpperCase()
+    const toPath = (input.to?.path ?? '').trim()
+    if (!fromMethod || !fromPath) throw new Error('a proposal needs the entry it starts at')
+    if (!toMethod || !toPath) throw new Error('a proposal needs the entry it ends at')
+
+    const existing = this.db
+      .prepare(
+        `SELECT id, created_at, status FROM api_proposals
+          WHERE project_id = ? AND from_method = ? AND from_path = ? AND to_method = ? AND to_path = ?`,
+      )
+      .get(input.projectId, fromMethod, fromPath, toMethod, toPath) as
+      | { id: string; created_at: number; status: string }
+      | undefined
+
+    const id = existing?.id ?? randomUUID()
+    const createdAt = existing?.created_at ?? now
+    const status = existing?.status === 'rejected' ? 'pending' : (existing?.status ?? 'pending')
+
+    this.db
+      .prepare(
+        `INSERT INTO api_proposals (
+           id, project_id, kind, from_method, from_path, from_product,
+           to_method, to_path, to_product, reason, evidence, status, actor,
+           created_at, decided_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(project_id, from_method, from_path, to_method, to_path)
+         DO UPDATE SET
+           from_product = excluded.from_product,
+           to_product = excluded.to_product,
+           reason = excluded.reason,
+           evidence = excluded.evidence,
+           status = excluded.status,
+           actor = excluded.actor,
+           decided_at = excluded.decided_at`,
+      )
+      .run(
+        id,
+        input.projectId,
+        input.kind ?? 'chain_link',
+        fromMethod,
+        fromPath,
+        (input.from?.product ?? '').trim(),
+        toMethod,
+        toPath,
+        (input.to?.product ?? '').trim(),
+        input.reason ?? '',
+        JSON.stringify(input.evidence ?? []),
+        status,
+        input.actor ?? '',
+        createdAt,
+        status === 'pending' ? null : now,
+      )
+
+    const row = this.db.prepare('SELECT * FROM api_proposals WHERE id = ?').get(id) as
+      | ProposalRow
+      | undefined
+    if (!row) throw new Error('the proposal was written but cannot be read back')
+    return toProposal(row)
+  }
+
+  /** Every proposal, optionally narrowed to a project, a status or a chain. */
+  listProposals(query: ProposalQuery = {}): ChainLinkProposal[] {
+    const clauses: string[] = []
+    const params: SQLInputValue[] = []
+    if (query.projectId) {
+      clauses.push('project_id = ?')
+      params.push(query.projectId)
+    }
+    if (query.status && query.status !== 'all') {
+      clauses.push('status = ?')
+      params.push(query.status)
+    }
+    if (query.product) {
+      clauses.push('(from_product = ? OR to_product = ?)')
+      params.push(query.product)
+      params.push(query.product)
+    }
+    const where = clauses.length ? ` WHERE ${clauses.join(' AND ')}` : ''
+    const rows = this.db
+      .prepare(
+        `SELECT * FROM api_proposals${where}
+          ORDER BY CASE status WHEN 'pending' THEN 0 WHEN 'approved' THEN 1 ELSE 2 END,
+                   created_at DESC`,
+      )
+      .all(...params) as unknown as ProposalRow[]
+    return rows.map(toProposal)
+  }
+
+  /** One proposal by id. */
+  getProposal(id: string): ChainLinkProposal | null {
+    const row = this.db.prepare('SELECT * FROM api_proposals WHERE id = ?').get(id) as
+      | ProposalRow
+      | undefined
+    return row ? toProposal(row) : null
+  }
+
+  /**
+   * Decide one proposal.
+   *
+   * An approved proposal is a fact the chains are built from; a rejected one
+   * is remembered, so the same pair is not proposed again. A proposal that was
+   * already decided is not decided twice — the first decision stands.
+   */
+  decideProposal(id: string, status: 'approved' | 'rejected'): ChainLinkProposal | null {
+    const current = this.getProposal(id)
+    if (!current) return null
+    if (current.status !== 'pending') return current
+    this.db
+      .prepare('UPDATE api_proposals SET status = ?, decided_at = ? WHERE id = ?')
+      .run(status, Date.now(), id)
+    return this.getProposal(id)
+  }
+
+  /** Remove one proposal. */
+  deleteProposal(id: string): boolean {
+    const info = this.db.prepare('DELETE FROM api_proposals WHERE id = ?').run(id)
     return info.changes > 0
   }
 

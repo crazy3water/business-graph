@@ -277,6 +277,63 @@ export type BindingMode =
   /** The site writes the data. */
   | 'write'
 
+/** Where a proposal stands. */
+export type ProposalStatus =
+  /** Nobody has decided yet. */
+  | 'pending'
+  /** The relation was confirmed; the chains are joined. */
+  | 'approved'
+  /** The relation was refused; the chains stay apart. */
+  | 'rejected'
+
+/** What a proposal asks for. */
+export type ProposalKind =
+  /** Join two chains: the result of one chain is the input of another. */
+  | 'chain_link'
+
+/** One entry a proposal talks about. */
+export interface ProposalEntry {
+  /** HTTP method of the entry. */
+  method: string
+  /** Route path of the entry. */
+  path: string
+  /** The chain (the product name) the entry belongs to. */
+  product: string
+}
+
+/**
+ * A request to join two chains, waiting for a person to decide.
+ *
+ * The tool never joins two chains on its own: it reports what looks joined,
+ * somebody proposes the relation, and another person (or the same one, later)
+ * approves it. What is approved is a fact the chains are built from; what is
+ * rejected is remembered too, so the same pair is not proposed twice.
+ */
+export interface ChainLinkProposal {
+  /** Stable id inside the project. */
+  id: string
+  /** The project the proposal belongs to. */
+  projectId: string
+  /** What the proposal asks for. */
+  kind: ProposalKind
+  /** The entry of the first chain that hands the result over. */
+  from: ProposalEntry
+  /** The entry of the second chain that picks the result up. */
+  to: ProposalEntry
+  /** One sentence: why the two chains should be joined. */
+  reason: string
+  /** Where the relation was seen, as `file:line`. */
+  evidence: string[]
+  /** Where the proposal stands. */
+  status: ProposalStatus
+  /** ISO date the proposal was made. */
+  createdAt: string
+  /** ISO date the proposal was decided, when it was. */
+  decidedAt: string | null
+  /** Who wrote the proposal. */
+  actor: string
+}
+
 /** The data a runtime binding is decided by. */
 export interface BindingSource {
   /** What kind of thing holds the data. */

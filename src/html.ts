@@ -247,6 +247,30 @@ body { margin: 0; font: 13px/1.55 var(--font); background: var(--bg); color: var
 .cand-action { margin: 4px 0 0; color: var(--text-dim); }
 .chain-empty, .chain-unchained { margin: 10px 0 0; color: var(--text-dim); }
 .chain-unchained code { font: 12px var(--mono); color: var(--text); }
+.chain-connect { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 10px 0 2px; }
+.chain-connect-label { color: var(--text-dim); font-size: 12px; }
+.chain-select { padding: 5px 8px; border: 1px solid var(--border); border-radius: 7px; background: var(--panel-2); color: var(--text); font: inherit; font-size: 12px; }
+.chain-connect-btn { padding: 5px 14px; border: 1px solid var(--border); border-radius: 7px; background: var(--panel-2); color: var(--text); font: inherit; font-size: 12px; cursor: pointer; }
+.chain-connect-btn:hover { border-color: var(--accent); color: var(--accent); }
+.chain-connect-btn:disabled { opacity: .5; cursor: default; }
+.chain-msg { font-size: 12px; color: var(--text-dim); }
+.chain-msg.ok { color: var(--accent); }
+.chain-msg.err { color: #c2571b; }
+.chain-msg code { font: 11px var(--mono); }
+.chain-proposals { padding: 16px 18px; background: var(--panel); border: 1px solid var(--border); border-radius: 12px; }
+.chain-proposals h2 { margin: 0; font-size: 14px; font-weight: 600; }
+.proposal-list { list-style: none; margin: 12px 0 0; padding: 0; }
+.proposal { margin-bottom: 10px; padding: 10px 12px; border: 1px solid var(--border); border-radius: 9px; background: var(--panel-2); }
+.prop-head { display: flex; align-items: baseline; gap: 8px; }
+.prop-id { font: 11px var(--mono); color: var(--text-faint); }
+.prop-status { padding: 1px 7px; border-radius: 5px; background: var(--accent-soft); color: var(--accent); font-size: 11px; }
+.proposal-rejected .prop-status { background: rgba(194, 87, 27, .12); color: #c2571b; }
+.prop-arrow { margin: 6px 0 0; }
+.prop-arrow code { font: 12px var(--mono); }
+.prop-to { color: var(--text-faint); }
+.prop-reason { margin: 4px 0 0; color: var(--text-dim); }
+.prop-action { margin: 4px 0 0; color: var(--text-dim); }
+.prop-action code { font: 11px var(--mono); }
 `
 
 const SCRIPT = String.raw`
@@ -632,6 +656,47 @@ const SCRIPT = String.raw`
       buttons[i].addEventListener('click', function () { show(this.getAttribute('data-view')) })
     }
   }
+  function setupChainConnect() {
+    const boxes = document.querySelectorAll('.chain-connect')
+    for (let i = 0; i < boxes.length; i++) {
+      const box = boxes[i]
+      const btn = box.querySelector('.chain-connect-btn')
+      const select = box.querySelector('.chain-select')
+      const msg = box.querySelector('.chain-msg')
+      if (!btn || !select) continue
+      const from = box.getAttribute('data-chain') || ''
+      btn.addEventListener('click', function () {
+        const to = select.value
+        if (!to) {
+          if (msg) { msg.textContent = '先选一条要连接的链。'; msg.className = 'chain-msg err' }
+          return
+        }
+        if (msg) { msg.textContent = '提交中…'; msg.className = 'chain-msg' }
+        btn.disabled = true
+        fetch('/api/proposals', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ from: from, to: to })
+        }).then(function (response) {
+          if (!response.ok) throw new Error(String(response.status))
+          return response.json()
+        }).then(function (proposal) {
+          if (msg) { msg.textContent = '已提交，等待审批：' + str(proposal.id); msg.className = 'chain-msg ok' }
+          btn.disabled = false
+          setTimeout(function () { location.reload() }, 1200)
+        }).catch(function () {
+          if (msg) {
+            msg.textContent = '这个页面是静态的，请到命令行提交：'
+            msg.className = 'chain-msg err'
+            const code = document.createElement('code')
+            code.textContent = 'business-graph propose link "' + from + '" "' + to + '"'
+            msg.appendChild(code)
+          }
+          btn.disabled = false
+        })
+      })
+    }
+  }
   function init() {
     const titleEl = byId('page-title')
     if (titleEl) titleEl.textContent = str(page.title) || '业务图谱 · Business Graph'
@@ -640,6 +705,7 @@ const SCRIPT = String.raw`
     const projectEl = byId('project-label')
     if (projectEl) { projectEl.textContent = str(page.projectLabel); projectEl.hidden = !str(page.projectLabel) }
     setupViewSwitch()
+    setupChainConnect()
     if (!nodes.length) {
       if (emptyState) emptyState.hidden = false
       if (statsEl) statsEl.textContent = '0 个节点 · 0 条关系'

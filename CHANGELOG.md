@@ -7,6 +7,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **The business chain** — the entries that carry the same product name are one
+  chain, and the seams between them decide the order. A chain is not stored:
+  it is what the profiles and the bindings look like when they are read
+  together, so it cannot drift away from the facts.
+- **The seam candidates** — the pairs of entries that look like one thing but
+  are not joined yet: they touch the same data, they stand next to each other
+  in the code, or they sit in one chain with nothing between them. The tool
+  says where to look; it does not decide what the relation means.
+- **The connection request** — asking for two chains to be joined is a request
+  that waits for a decision. `propose` files it, `approve` and `reject` decide
+  it, and only an approved request joins two chains. A refused pair is
+  remembered and is not offered again.
+- **The chain page** — the exported page gained a chain axis: one lane per
+  chain, the steps, the rules, the gaps, and the pairs that are not joined
+  yet. Every chain carries a box that asks for a connection, and the page
+  lists the requests that wait for a decision.
+- **The local server** — `business-graph serve` serves the same page, live,
+  and gives the connect button somewhere to send its request, so an approval
+  made in another terminal shows up on the next reload.
+
 ## [0.1.0] - 2026-12-28
 
 The first release of the core: the engine behind the `dsh-business-graph`

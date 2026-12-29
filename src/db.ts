@@ -18,7 +18,7 @@ import { mkdirSync } from 'node:fs'
 import { dirname } from 'node:path'
 
 /** Current schema version. Bump this and append a migration below. */
-export const SCHEMA_VERSION = 5
+export const SCHEMA_VERSION = 6
 
 /** A single forward migration step. */
 export interface Migration {
@@ -203,6 +203,38 @@ export const MIGRATIONS: readonly Migration[] = [
       `CREATE INDEX IF NOT EXISTS idx_reviews_project ON api_reviews(project_id)`,
       `CREATE INDEX IF NOT EXISTS idx_reviews_entry ON api_reviews(project_id, method, path)`,
       `CREATE INDEX IF NOT EXISTS idx_reviews_point ON api_reviews(project_id, file, line)`,
+    ],
+  },
+  {
+    version: 6,
+    name: 'chain-link-proposals',
+    statements: [
+      // A request to join two chains, and what was decided about it.
+      //
+      // The tool reports what looks joined; it does not join anything on its
+      // own. A proposal is the request, the decision is the truth: an approved
+      // proposal is one of the seams the chains are built from, a rejected one
+      // is remembered so that the same pair is not proposed again.
+      `CREATE TABLE IF NOT EXISTS api_proposals (
+         id           TEXT PRIMARY KEY,
+         project_id   TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+         kind         TEXT NOT NULL DEFAULT 'chain_link',
+         from_method  TEXT NOT NULL DEFAULT '',
+         from_path    TEXT NOT NULL DEFAULT '',
+         from_product TEXT NOT NULL DEFAULT '',
+         to_method    TEXT NOT NULL DEFAULT '',
+         to_path      TEXT NOT NULL DEFAULT '',
+         to_product   TEXT NOT NULL DEFAULT '',
+         reason       TEXT NOT NULL DEFAULT '',
+         evidence     TEXT NOT NULL DEFAULT '[]',
+         status       TEXT NOT NULL DEFAULT 'pending',
+         actor        TEXT NOT NULL DEFAULT '',
+         created_at   INTEGER NOT NULL,
+         decided_at   INTEGER,
+         UNIQUE(project_id, from_method, from_path, to_method, to_path)
+       )`,
+      `CREATE INDEX IF NOT EXISTS idx_proposals_project ON api_proposals(project_id)`,
+      `CREATE INDEX IF NOT EXISTS idx_proposals_status ON api_proposals(project_id, status)`,
     ],
   },
 ]
