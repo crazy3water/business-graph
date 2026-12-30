@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-30
+
+The business chain: what the entries of one product look like when they are
+read together, and the pairs that are not joined yet.
+
 ### Added
 
 - **The business chain** — the entries that carry the same product name are one
@@ -28,6 +33,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **The local server** — `business-graph serve` serves the same page, live,
   and gives the connect button somewhere to send its request, so an approval
   made in another terminal shows up on the next reload.
+
+### Changed
+
+- **The command line reads its words** — the command may stand before or after
+  the flags, and a switch no longer swallows the name of the command.
+  `business-graph --home /tmp/x chains` runs the command now, and it used to
+  print the help.
+- **The knowledge store is at schema version 6** — one table for the connection
+  requests. The migration is append-only; an old database is moved forward,
+  never rewritten.
 
 ## [0.1.0] - 2026-12-28
 

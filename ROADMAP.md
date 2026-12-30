@@ -12,8 +12,8 @@ They move independently, and mixing them up is how tools break:
 
 | Number | Where it lives | What it answers |
 | --- | --- | --- |
-| `CORE_VERSION` (`0.1.0`) | `src/version.ts` | *What does the tool do?* Behaviour and API of the library and the command line. |
-| `SCHEMA_VERSION` (`5`) | `src/db.ts` | *How is the knowledge stored?* The SQLite tables. Migrations are append-only; an old database is migrated forward, never rewritten. |
+| `CORE_VERSION` (`0.2.0`) | `src/version.ts` | *What does the tool do?* Behaviour and API of the library and the command line. |
+| `SCHEMA_VERSION` (`6`) | `src/db.ts` | *How is the knowledge stored?* The SQLite tables. Migrations are append-only; an old database is migrated forward, never rewritten. |
 | `GRAPH_FORMAT_VERSION` (`2`) | `src/model.ts` | *How is a graph document shaped?* The exported JSON and `index.html`. Bumped only when the document itself changes meaning. |
 
 `CORE_VERSION` follows [semantic versioning](https://semver.org/):
@@ -29,7 +29,7 @@ from the tool.
 
 ## The versions, and what each one is for
 
-### 0.1.0 — *the handover loop* (current)
+### 0.1.0 — *the handover loop*
 
 The first release. It carries the whole loop the tool exists for:
 
@@ -43,7 +43,30 @@ The first release. It carries the whole loop the tool exists for:
 What 0.1.x is *not*: it does not decide whether a decision point is a rule, it does not run the
 code, and it does not know which framework a repository uses beyond the HTTP routes it finds.
 
-### 0.2.0 — *the repository knows more than the route*
+### 0.2.0 — *the business chain* (current)
+
+A product is rarely one endpoint. It is a line of work. This release reads the
+profiles and the bindings together and shows the chain they form:
+
+- **the chain** — the entries that carry the same product name, in the order
+  the seams give them, with the code path of every step;
+- **the seams** — the places where two steps are joined, and the pairs that are
+  not joined yet: they touch the same data, they stand next to each other in
+  the code, or they sit in one chain with nothing between them;
+- **the connection request** — asking for two chains to be joined is a request
+  that waits for a person. `propose` files it, `approve` and `reject` decide
+  it, and only an approved request joins two chains;
+- **the chain page** — the exported page and the local server show the chain
+  as a lane, and every chain carries a box that asks for a connection.
+
+What 0.2.x is *not*: the tool does not decide whether a pair of entries is one
+thing, and it does not join two chains on its own. What it does is find the
+pairs and hold the decision until a person makes it.
+
+Backward compatible: every 0.1.x call keeps working, and the knowledge store
+grows one table (schema version 6) without touching the old ones.
+
+### 0.3.0 — *the repository knows more than the route*
 
 The static analysis is done; the next useful thing is what a static analyser cannot see:
 
@@ -54,10 +77,10 @@ The static analysis is done; the next useful thing is what a static analyser can
 - **the rules that live in data** — a first-class way to see a runtime binding that is still
   `candidate`, and to find the entries that read the data it names.
 
-Backward compatible: every 0.1.x call keeps working, and the graph document grows new node kinds
+Backward compatible: every 0.2.x call keeps working, and the graph document grows new node kinds
 without changing the existing ones.
 
-### 0.3.0 — *the graph that remembers how it was built*
+### 0.4.0 — *the graph that remembers how it was built*
 
 The graph becomes a thing you can keep in version control and re-derive:
 
