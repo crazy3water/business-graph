@@ -224,7 +224,7 @@ describe('the knowledge coverage map', () => {
       assert.equal(map.dimensions.length, 5)
       assert.deepEqual(
         map.dimensions.map((dimension) => dimension.key),
-        ['entry', 'capability', 'rules', 'decisions', 'sources'],
+        ['entry', 'capability', 'rules', 'decisions', 'chain'],
       )
 
       const entry = map.dimensions.find((dimension) => dimension.key === 'entry')

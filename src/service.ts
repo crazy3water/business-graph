@@ -12,10 +12,6 @@ import type {
   ProductEntry,
   ProductEntrySummary,
   BusinessRule,
-  BindingEvidence,
-  BindingMode,
-  BindingSource,
-  BindingTarget,
   BranchCoverage,
   ChainLinkProposal,
   ChainStep,
@@ -25,7 +21,6 @@ import type {
   ProjectInfo,
   ProposalStatus,
   RuleKind,
-  RuntimeBinding,
   SourceRef,
 } from './protocol.js'
 import {
@@ -46,9 +41,9 @@ import type { BusinessChain, ChainEntry, ChainOptions, SeamCandidate } from './c
 import { buildCoverageMap } from './coverage.js'
 import type { CoverageOptions, CoverageRoute } from './coverage.js'
 import { recentCommitCount } from './git.js'
-import type { BindingQuery, KnowledgeStore, ProfileQuery, SaveProfileInput } from './store.js'
+import type { KnowledgeStore, ProfileQuery, SaveProfileInput } from './store.js'
 import { projectId } from './store.js'
-import { rememberAnalysis, rememberBinding, reviewCandidates } from './query.js'
+import { rememberAnalysis, reviewCandidates } from './query.js'
 import type { RememberAnalysisResult, ReviewInput, ReviewResult } from './query.js'
 
 /** Options of the service. */
@@ -257,34 +252,55 @@ export interface CatalogOptions {
   signals?: boolean
 }
 
-/** What one runtime binding is made of. */
-export interface BindOptions {
-  /** The entry the binding belongs to, e.g. `POST`. */
-  method?: string
+/** What to write down about one boundary. */
+export interface DescribeInput {
+  /** The entry the boundary is, e.g. `POST`. */
+  method: string
   /** Route path of the entry. */
-  path?: string
-  /** What the site does with the data. Defaults to `dispatch`. */
-  mode?: BindingMode
-  /** Where in code the relation happens. */
-  site: { file: string; line: number; symbol?: string }
-  /** The data that decides. */
-  source: BindingSource
-  /** The implementations a dispatch site can end up in. */
-  targets?: BindingTarget[]
-  /** How we know. */
-  evidence?: BindingEvidence[]
-  /** `candidate` until somebody confirmed the fact. */
-  status?: 'candidate' | 'confirmed'
+  path: string
+  /** The chain the boundary belongs to. */
+  chain?: string
+  /** A title in the product's language. */
+  title?: string
+  /** One sentence about what the boundary does. */
+  summary?: string
 }
 
-/** What recording a binding produced. */
-export interface BindResult {
-  /** The binding as it is now stored. */
-  binding: RuntimeBinding
-  /** True when the entry the binding belongs to is known in the graph. */
-  entryKnown: boolean
-  /** What could not be verified on the static side. */
-  warnings: string[]
+/** What describing a boundary produced. */
+export interface DescribeResult {
+  /** The entry as it is now stored. */
+  profile: ProductEntry
+  /** Which parts were written. */
+  changed: { chain: boolean; title: boolean; summary: boolean }
+}
+
+/** Options of {@link GraphService.uninit}. */
+export interface UninitOptions {
+  /**
+   * Keep what a person wrote and drop only what the code says.
+   *
+   * The call chains and the decision points are read again by `analyze`; the
+   * rules and the reviews are not.
+   */
+  keep?: boolean
+}
+
+/** What forgetting a project produced. */
+export interface UninitResult {
+  /** The repository the project was about. */
+  rootPath: string
+  /** True when the written knowledge was kept. */
+  kept: boolean
+  /** How many entries were touched. */
+  entries: number
+  /** What was removed. */
+  removed: {
+    entries: number
+    rules: number
+    reviews: number
+    proposals: number
+    aliases: number
+  }
 }
 
 /**
@@ -683,90 +699,6 @@ export class GraphService {
   }
 
   /**
-   * Record one data-driven relation: the place where the product is assembled
-   * by data instead of by code.
-   *
-   * The service checks what it can — does the site exist in the repository,
-   * does the line exist in the file, is the entry known, do the implementations
-   * exist — and reports the rest as warnings. A binding whose evidence is a
-   * database query or an answer from a person is worth having even when the
-   * static side cannot verify it; the warnings are what tells the reader how
-   * much to trust it.
-   */
-  bind(rootPath: string, input: BindOptions): BindResult {
-    const root = resolve(rootPath)
-    const warnings: string[] = []
-
-    const siteFile = input.site.file.trim()
-    if (!siteFile) throw new Error('a binding needs the file of its site')
-    const sitePath = join(root, siteFile)
-    if (!existsSync(sitePath)) {
-      warnings.push(
-        `${siteFile} is not a file in this repository — check the path relative to the project root`,
-      )
-    } else if (input.site.line && input.site.line > 1) {
-      const lines = readFileSync(sitePath, 'utf8').split('\n').length
-      if (input.site.line > lines) {
-        warnings.push(
-          `${siteFile} has ${lines} lines, so line ${input.site.line} is past its end`,
-        )
-      }
-    }
-
-    const targets = (input.targets ?? []).filter((target) => target.file?.trim())
-    for (const target of targets) {
-      if (!existsSync(join(root, target.file))) {
-        warnings.push(
-          `${target.file} is not a file in this repository — the implementation it points at cannot be found`,
-        )
-      }
-    }
-
-    let entryKnown = false
-    const method = (input.method ?? '').trim().toUpperCase()
-    const path = (input.path ?? '').trim()
-    if (method && path) {
-      const profile = this.getProfileByRoute(root, method, path)
-      entryKnown = profile !== null
-      if (!entryKnown) {
-        warnings.push(
-          `${method} ${path} is not in the graph yet — analyse the entry first, so the binding has something to hang on`,
-        )
-      }
-    } else if (!method && !path) {
-      warnings.push(
-        'the binding names no entry — it will sit beside the code instead of on a route',
-      )
-    }
-
-    const binding = rememberBinding(this.store, {
-      projectRoot: root,
-      method,
-      path,
-      mode: input.mode ?? 'dispatch',
-      site: { file: siteFile, line: input.site.line ?? 0, symbol: input.site.symbol },
-      source: input.source,
-      targets,
-      evidence: input.evidence ?? [],
-      status: input.status ?? 'candidate',
-    })
-
-    return { binding, entryKnown, warnings }
-  }
-
-  /** The runtime bindings of a project, or of one entry inside it. */
-  listBindings(rootPath: string, query: BindingQuery = {}): RuntimeBinding[] {
-    const root = resolve(rootPath)
-    const id = projectId(root)
-    return this.store.listBindings({
-      projectId: query.projectId ?? id,
-      method: query.method,
-      path: query.path,
-      sourceName: query.sourceName,
-    })
-  }
-
-  /**
    * Review a batch of decision points in one round.
    *
    * This is the handover loop: an agent reads the code, decides which points
@@ -1118,6 +1050,127 @@ export class GraphService {
   getProfileByRoute(rootPath: string, method: string, path: string): ProductEntry | null {
     const id = projectId(resolve(rootPath))
     return this.store.getProfileByRoute(id, method.toUpperCase(), path)
+  }
+
+  /**
+   * Write what a boundary is: the chain it belongs to, its name, its summary.
+   *
+   * The analysis wrote down what the code does; this writes down what the
+   * business calls it. Both live on the same entry, so the chain view can
+   * show the code and the name together.
+   */
+  describe(rootPath: string, input: DescribeInput): DescribeResult {
+    const root = resolve(rootPath)
+    const project = this.store.getProjectByPath(root)
+    if (!project) {
+      throw new Error('this project is not registered yet — run `business-graph init` first')
+    }
+    const method = input.method.trim().toUpperCase()
+    const path = input.path.trim()
+    const existing = this.store.getProfileByRoute(project.id, method, path)
+    if (!existing) {
+      throw new Error(
+        `${method} ${path} is not in the graph yet — analyse the entry first, then describe it`,
+      )
+    }
+
+    const profile = this.store.saveProfile({
+      projectId: project.id,
+      method,
+      path,
+      operationId: existing.operationId ?? undefined,
+      title: input.title ?? existing.title ?? '',
+      summary: input.summary ?? existing.summary ?? '',
+      product: input.chain ?? existing.product ?? '',
+      tags: existing.tags,
+      status: existing.status,
+      rules: existing.rules,
+      chain: existing.chain,
+      candidates: existing.candidates,
+      dependencies: existing.dependencies,
+      dataContract: existing.dataContract,
+      coverage: existing.coverage,
+      sourceRefs: existing.sourceRefs,
+    })
+
+    return {
+      profile,
+      changed: {
+        chain: input.chain !== undefined && input.chain !== (existing.product ?? ''),
+        title: input.title !== undefined && input.title !== (existing.title ?? ''),
+        summary: input.summary !== undefined && input.summary !== (existing.summary ?? ''),
+      },
+    }
+  }
+
+  /**
+   * What forgetting the project would remove.
+   *
+   * The command line asks this before it deletes anything.
+   */
+  uninitPreview(rootPath: string): { rootPath: string; registered: boolean; removed: UninitResult['removed'] } {
+    const root = resolve(rootPath)
+    const project = this.store.getProjectByPath(root)
+    if (!project) {
+      return {
+        rootPath: root,
+        registered: false,
+        removed: { entries: 0, rules: 0, reviews: 0, proposals: 0, aliases: 0 },
+      }
+    }
+    const profiles = this.store.listProfiles(project.id, 2000)
+    return {
+      rootPath: root,
+      registered: true,
+      removed: {
+        entries: profiles.length,
+        rules: profiles.reduce((sum, profile) => sum + profile.rules.length, 0),
+        reviews: this.store.listReviews({ projectId: project.id }).length,
+        proposals: this.store.listProposals({ projectId: project.id }).length,
+        aliases: this.store.listAliases(project.id).length,
+      },
+    }
+  }
+
+  /**
+   * Forget the project.
+   *
+   * With `keep` the written knowledge stays and only what the code says is
+   * dropped: the call chains and the decision points, which `analyze` reads
+   * again in a moment. Without it the project is gone from the tool: the
+   * entries, the rules, the reviews and the relations between the entries.
+   *
+   * The CodeGraph index of the repository is not touched — it belongs to the
+   * repository. Neither is the boundary rules file.
+   */
+  uninit(rootPath: string, options: UninitOptions = {}): UninitResult {
+    const root = resolve(rootPath)
+    const project = this.store.getProjectByPath(root)
+    if (!project) {
+      throw new Error('this project is not registered — there is nothing to forget')
+    }
+
+    if (options.keep) {
+      const entries = this.store.clearAnalysis(project.id)
+      return {
+        rootPath: root,
+        kept: true,
+        entries,
+        removed: { entries: 0, rules: 0, reviews: 0, proposals: 0, aliases: 0 },
+      }
+    }
+
+    const profiles = this.store.listProfiles(project.id, 2000)
+    const removed = {
+      entries: profiles.length,
+      rules: profiles.reduce((sum, profile) => sum + profile.rules.length, 0),
+      reviews: this.store.listReviews({ projectId: project.id }).length,
+      proposals: this.store.listProposals({ projectId: project.id }).length,
+      aliases: this.store.listAliases(project.id).length,
+    }
+    this.store.deleteProject(project.id)
+
+    return { rootPath: root, kept: false, entries: removed.entries, removed }
   }
 
   /** Search the knowledge base. */

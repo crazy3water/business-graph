@@ -264,21 +264,6 @@ export interface BranchCoverage {
   payload?: unknown
 }
 
-/** Where the data that decides a runtime binding comes from. */
-export type BindingSourceKind = 'table' | 'file' | 'config' | 'api' | 'human'
-
-/** How a runtime binding was learned. */
-export type BindingEvidenceKind = 'query' | 'human' | 'doc' | 'inference'
-
-/** What the code does with the data at the site of a binding. */
-export type BindingMode =
-  /** The site hands the control to one of several implementations. */
-  | 'dispatch'
-  /** The site reads the data. */
-  | 'read'
-  /** The site writes the data. */
-  | 'write'
-
 /** Where a proposal stands. */
 export type ProposalStatus =
   /** Nobody has decided yet. */
@@ -334,75 +319,6 @@ export interface ChainLinkProposal {
   decidedAt: string | null
   /** Who wrote the proposal. */
   actor: string
-}
-
-/** The data a runtime binding is decided by. */
-export interface BindingSource {
-  /** What kind of thing holds the data. */
-  kind: BindingSourceKind
-  /** Name of the table, file, configuration entry or service. */
-  name: string
-  /** What the source holds, in the product's own language. */
-  detail?: string
-}
-
-/** One implementation a dispatch site can end up in. */
-export interface BindingTarget {
-  /** Repository-relative path of the implementation. */
-  file: string
-  /** 1-based line inside the implementation. */
-  line: number
-  /** Symbol name, when it is known. */
-  symbol?: string
-  /** What the implementation is called in the product's language. */
-  label?: string
-}
-
-/** One piece of evidence that a binding is real. */
-export interface BindingEvidence {
-  /** How the fact was learned. */
-  kind: BindingEvidenceKind
-  /** The query, the sentence or the document it came from. */
-  detail: string
-  /** ISO date the fact was observed. */
-  at: string
-}
-
-/**
- * One place where the product is assembled by data instead of by code.
- *
- * A static analyser cannot see this. The code says "read the configuration,
- * then run every rule the configuration names", but *which* rules that is lives
- * in a table, a file or a service — a fact only a runtime can supply. An agent
- * that can reach the database (or ask a person) can supply it, and this is
- * where the fact is recorded: with the site in code, the data that decides,
- * the implementations that may be chosen, and the evidence behind all of it.
- */
-export interface RuntimeBinding {
-  /** Stable id inside the project. */
-  id: string
-  /** The project the binding belongs to. */
-  projectId: string
-  /** The entry the binding belongs to. */
-  method: string
-  /** Route path of the entry. */
-  path: string
-  /** What the site does with the data. */
-  mode: BindingMode
-  /** Where in code the relation happens. */
-  site: { file: string; line: number; symbol?: string }
-  /** The data that decides. */
-  source: BindingSource
-  /** The implementations a dispatch site can end up in. */
-  targets: BindingTarget[]
-  /** How we know. Never empty: a binding without evidence is a guess. */
-  evidence: BindingEvidence[]
-  /** `candidate` until somebody has confirmed the fact. */
-  status: 'candidate' | 'confirmed'
-  /** When the binding was first recorded. */
-  createdAt: number
-  /** When the binding was last changed. */
-  updatedAt: number
 }
 
 /* ------------------------------------------------------------------ */
@@ -461,8 +377,8 @@ export type CoverageDimensionKey =
   | 'rules'
   /** the decision points: how many of them have been reviewed? */
   | 'decisions'
-  /** the data sources: how many bindings are confirmed facts? */
-  | 'sources'
+  /** the chain: how many of the relations between boundaries are confirmed? */
+  | 'chain'
 
 /** How much of one dimension is known. */
 export interface CoverageDimension {
@@ -503,8 +419,8 @@ export interface CoverageRow {
   rules: number
   /** The state of its decision points. */
   decisions: CoverageDecisionCounts
-  /** The data sources behind it. */
-  sources: { total: number; confirmed: number }
+  /** The relations this entry takes part in, inside its chain. */
+  links: { total: number; confirmed: number }
   /** Whether the entry has a name in the product's language. */
   hasCapability: boolean
   /** What is missing, as gap codes. */
@@ -519,8 +435,8 @@ export interface CoverageTotals {
   decisions: number
   reviewedDecisions: number
   dismissedDecisions: number
-  bindings: number
-  confirmedBindings: number
+  links: number
+  confirmedLinks: number
 }
 
 /**

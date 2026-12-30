@@ -218,6 +218,67 @@ describe('the knowledge store', () => {
     }
   })
 
+  it('clears what the code said but keeps what a person said', () => {
+    const { store, close } = freshStore()
+    try {
+      const project = store.upsertProject({ rootPath: '/tmp/repo-h', name: 'repo-h' })
+      store.saveProfile({
+        projectId: project.id,
+        method: 'GET',
+        path: '/api/alerts',
+        title: '读取预警',
+        summary: '预警列表',
+        product: '预警中心',
+        status: 'confirmed',
+        rules: [{ id: 'r1', title: '只读', statement: '预警接口只读不写', kind: 'business', evidence: [] }],
+        chain: [{ symbol: 'list_alerts', file: 'backend/app/api/alerts.py', line: 20, role: 'handler' }],
+        candidates: [{ file: 'backend/app/api/alerts.py', line: 22, kind: 'branch', reason: '分支' }],
+      })
+
+      const cleared = store.clearAnalysis(project.id)
+      assert.equal(cleared, 1)
+
+      const profile = store.getProfileByRoute(project.id, 'GET', '/api/alerts')
+      assert.ok(profile, 'the entry survives')
+      assert.deepEqual(profile.chain, [], 'the call chain is gone')
+      assert.deepEqual(profile.candidates, [], 'the decision points are gone')
+      assert.equal(profile.rules.length, 1, 'the rules stay')
+      assert.equal(profile.title, '读取预警', 'the name stays')
+      assert.equal(profile.product, '预警中心', 'the chain it belongs to stays')
+      assert.equal(profile.status, 'confirmed', 'the confirmation stays')
+    } finally {
+      close()
+    }
+  })
+
+  it('forgets a project and everything written about it', () => {
+    const { store, close } = freshStore()
+    try {
+      const project = store.upsertProject({ rootPath: '/tmp/repo-i', name: 'repo-i' })
+      store.saveProfile({
+        projectId: project.id,
+        method: 'GET',
+        path: '/api/alerts',
+        title: '读取预警',
+        rules: [],
+      })
+      store.saveAlias({
+        projectId: project.id,
+        term: '预警',
+        targetId: 'GET /api/alerts',
+        targetKind: 'entry',
+      })
+
+      assert.equal(store.deleteProject(project.id), true)
+      assert.equal(store.getProject(project.id), null)
+      assert.equal(store.getProfileByRoute(project.id, 'GET', '/api/alerts'), null)
+      assert.deepEqual(store.listAliases(project.id), [])
+      assert.equal(store.deleteProject(project.id), false, 'it is gone already')
+    } finally {
+      close()
+    }
+  })
+
   it('gives the same project id for the same path', () => {
     assert.equal(projectId('/tmp/repo-f'), projectId('/tmp/repo-f'))
     assert.notEqual(projectId('/tmp/repo-f'), projectId('/tmp/repo-g'))

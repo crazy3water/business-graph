@@ -7,6 +7,66 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-31
+
+The tool had one way to say "these two entries belong together", and it was the wrong one.
+
+### Changed
+
+- **A boundary is the start of a chain** — the tool no longer keeps a separate
+  object for "the runtime relation". What CodeGraph already links (the call
+  chain inside one process) is the fact; what crosses a process — a queue, a
+  table, another repository — is written down by a person or an AI as a
+  **link**, and it waits for a decision like it always did.
+- **The runtime bindings are gone** — `bind` and `bindings` are removed, and
+  with them the automatic pairing of "one entry writes this, the other reads
+  it". The tool does not guess which relation matters; it asks.
+- **The seams say `code` or `missing`** — a `data` seam, which meant "these
+  two touch the same file", is gone with the bindings. What is left is what
+  the code shows and what is still unwritten between two steps.
+
+### Added
+
+- **`business-graph boundary list|add|rm`** — the doors CodeGraph does not
+  know: an RPC service, a queue consumer, a scheduled job. The rules live in
+  `.business-graph/boundaries.yaml` in the repository, next to the code they
+  talk about.
+- **`business-graph describe`** — give an entry its business name, the chain
+  it belongs to and a one-line summary, without going through a rule.
+- **`business-graph uninit`** — forget a project. `--keep` drops only what the
+  code said (the call chains and the decision points) and keeps the rules;
+  `--yes` drops everything the tool knows about the repository. The CodeGraph
+  index and the boundary rules are never touched.
+
+## [0.2.7] - 2026-12-30
+
+### Fixed
+
+- **A big project keeps its entries** — the graph no longer drops the entries
+  of a project that has more of them than the limit.
+
+## [0.2.6] - 2026-12-30
+
+### Changed
+
+- **A chain reads in the order the business happens** — when no seam decides
+  where a step goes, the steps fall back to the order of the business: it
+  writes, it reads, it deletes.
+
+## [0.2.5] - 2026-12-30
+
+### Added
+
+- **A whole project in one call** — the tool walks every entry of the CodeGraph
+  index and analyses them, instead of one entry per command.
+
+## [0.2.4] - 2026-12-30
+
+### Added
+
+- **A whole project in one call** — the first version of reading every entry
+  of the index in one pass.
+
 ## [0.2.3] - 2026-12-30
 
 The page was full of nodes and short of meaning.

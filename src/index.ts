@@ -39,16 +39,13 @@ export type {
 export { openDatabase, migrate, readSchemaVersion, SCHEMA_VERSION } from './db.js'
 export { KnowledgeStore, projectId } from './store.js'
 export type {
-  BindingQuery,
   ProfileQuery,
   ReviewQuery,
   SaveAliasInput,
-  SaveBindingInput,
   SaveReviewInput,
 } from './store.js'
 export { GraphService } from './service.js'
 export { readCandidateSource, extractDependencies } from './service.js'
-export type { BindOptions, BindResult } from './service.js'
 export type {
   AnalyzeAllEntry,
   AnalyzeAllOptions,
@@ -86,7 +83,6 @@ export type { CoverageOptions, CoverageRoute } from './coverage.js'
 export {
   confirmTerm,
   rememberAnalysis,
-  rememberBinding,
   resolveTerm,
   reviewCandidates,
   tracePaths,
@@ -103,7 +99,6 @@ export type {
   PathsResult,
   RememberAnalysisInput,
   RememberAnalysisResult,
-  RememberBindingInput,
   ResolveMatch,
   ResolveResult,
   ReviewInput,
@@ -123,3 +118,14 @@ export { runCli } from './cli.js'
 export type { CliOptions } from './cli.js'
 export { buildAnalysisDigest, buildProfileDigest, DEFAULT_LABELS } from './digest.js'
 export type { DigestLabels } from './digest.js'
+export {
+  BOUNDARY_KINDS,
+  BOUNDARY_RULES_DIR,
+  BOUNDARY_RULES_FILE,
+  boundaryRulesPath,
+  describeBoundaryRule,
+  loadBoundaryRules,
+  renderRules,
+  saveBoundaryRules,
+} from './boundary-rules.js'
+export type { BoundaryKind, BoundaryRule } from './boundary-rules.js'

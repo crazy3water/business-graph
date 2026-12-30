@@ -30,17 +30,12 @@ import type { CodeGraph } from './codegraph.js'
 import type { NodeKind } from './model.js'
 import { decisionNodeId, entryNodeId, slugify } from './model.js'
 import type {
-  BindingEvidence,
-  BindingMode,
-  BindingSource,
-  BindingTarget,
   BusinessRule,
   ChainStep,
   DecisionKind,
   ProductEntry,
   ProfileStatus,
   RuleKind,
-  RuntimeBinding,
 } from './protocol.js'
 import type { KnowledgeStore } from './store.js'
 import { normalizeTerm } from './store.js'
@@ -1133,78 +1128,6 @@ export function rememberAnalysis(
     rules: profile.rules.length,
     candidates: profile.candidates.length,
   }
-}
-
-/* ------------------------------------------------------------------ */
-/* remembering a runtime binding                                      */
-/* ------------------------------------------------------------------ */
-
-/** What an agent wants to write down about one data-driven relation. */
-export interface RememberBindingInput {
-  /** The repository root. Defaults to the only known project. */
-  projectRoot?: string
-  /** The entry the binding belongs to, e.g. `POST`. */
-  method?: string
-  /** Route path of the entry. */
-  path?: string
-  /** What the site does with the data. Defaults to `dispatch`. */
-  mode?: BindingMode
-  /** Where in code the relation happens. */
-  site: { file: string; line: number; symbol?: string }
-  /** The data that decides. */
-  source: BindingSource
-  /** The implementations a dispatch site can end up in. */
-  targets?: BindingTarget[]
-  /** How we know. A binding without evidence stays a guess. */
-  evidence?: BindingEvidence[]
-  /** `candidate` until somebody confirmed the fact. */
-  status?: 'candidate' | 'confirmed'
-}
-
-/**
- * Write one runtime binding into the knowledge base.
- *
- * This is the half of the graph no static analyser can produce. The code says
- * "read the configuration, then run every rule it names"; *which* rules that
- * is lives in a table or a file, and only somebody who can reach that data —
- * an agent with a database connection, or a person who knows the product —
- * can say so.
- *
- * The relation is recorded with its evidence, so a reader can tell a fact
- * from a guess and can see when it was observed.
- */
-export function rememberBinding(
-  store: KnowledgeStore,
-  input: RememberBindingInput,
-): RuntimeBinding {
-  const project = pickProject(store, input.projectRoot)
-  if (!project) {
-    throw new Error(
-      'no project is known yet — analyse a repository before remembering it',
-    )
-  }
-
-  const method = (input.method ?? '').trim().toUpperCase()
-  const path = (input.path ?? '').trim()
-  if (method && !path) {
-    throw new Error('a binding needs a path when it names a method')
-  }
-
-  return store.saveBinding({
-    projectId: project.id,
-    method,
-    path,
-    mode: input.mode ?? 'dispatch',
-    site: {
-      file: input.site.file.trim(),
-      line: input.site.line ?? 0,
-      symbol: input.site.symbol,
-    },
-    source: input.source,
-    targets: input.targets ?? [],
-    evidence: input.evidence ?? [],
-    status: input.status ?? 'candidate',
-  })
 }
 
 /* ------------------------------------------------------------------ */

@@ -1,12 +1,13 @@
 /**
  * The business chain: the entries of one product, in the order the seams give.
  *
- * A chain is not stored. It is what the profiles and the bindings look like
- * when they are read together: two entries that carry the same product name
- * belong to one chain, and the place where one writes what the other reads
- * decides which comes first. These tests cover that reading — the order, the
- * seam, the gaps that say what is still unknown — and the pairs the tool
- * reports as "these look like one chain but nothing joins them yet".
+ * A chain is not stored. It is what the profiles look like when they are read
+ * together: two entries that carry the same product name belong to one
+ * chain, and a relation between them — one reaching the other in the code,
+ * or one a person decided on — decides which comes first. These tests cover
+ * that reading — the order, the seam, the gaps that say what is still
+ * unknown — and the pairs the tool reports as "these look like one chain but
+ * nothing joins them yet".
  */
 import assert from 'node:assert/strict'
 import { mkdtempSync, rmSync } from 'node:fs'
@@ -19,7 +20,6 @@ import {
   buildChains,
   buildSeamCandidates,
   openDatabase,
-  rememberBinding,
 } from '../lib/index.js'
 
 const temporary = mkdtempSync(join(tmpdir(), 'business-graph-chain-'))
@@ -52,32 +52,8 @@ function entry(store, project, overrides) {
   })
 }
 
-/**
- * The pair of bindings that joins two doors of one product.
- */
-function monitorRuleBindings(store) {
-  rememberBinding(store, {
-    projectRoot: ROOT,
-    method: 'POST',
-    path: '/api/monitor-rules',
-    mode: 'write',
-    site: { file: 'backend/app/rules/store.py', line: 48, symbol: 'save_rule' },
-    source: { kind: 'file', name: 'user_data/monitor_rules', detail: '监控规则' },
-    status: 'confirmed',
-  })
-  rememberBinding(store, {
-    projectRoot: ROOT,
-    method: 'GET',
-    path: '/api/monitor-rules',
-    mode: 'read',
-    site: { file: 'backend/app/rules/read.py', line: 31, symbol: 'load_rules' },
-    source: { kind: 'file', name: 'user_data/monitor_rules', detail: '监控规则' },
-    status: 'confirmed',
-  })
-}
-
 describe('reading the business chains of a project', () => {
-  it('puts the entries of one product into one chain, in the order the seams give', async () => {
+  it('puts the entries of one product into one chain', async () => {
     const { store, project, close } = freshStore()
     try {
       entry(store, project, {
@@ -92,7 +68,6 @@ describe('reading the business chains of a project', () => {
         title: '写入监控规则',
         product: '监控规则',
       })
-      monitorRuleBindings(store)
 
       const chains = await buildChains({
         store,
@@ -105,19 +80,12 @@ describe('reading the business chains of a project', () => {
       const chain = chains[0]
       assert.equal(chain.name, '监控规则')
       assert.equal(chain.steps.length, 2)
-      // The writer comes first, even though the path is the same and the
-      // method would sort the other way round.
+      // Nothing joins the two steps yet, so the order falls back to the order
+      // the business happens in: it writes, then it reads.
       assert.equal(chain.steps[0].method, 'POST')
       assert.equal(chain.steps[1].method, 'GET')
       assert.equal(chain.steps[0].seamIn, undefined)
-
-      const seam = chain.steps[1].seamIn
-      assert.ok(seam, 'the second step must carry the seam')
-      assert.equal(seam.kind, 'data')
-      assert.equal(seam.source.name, 'user_data/monitor_rules')
-      assert.equal(seam.site.file, 'backend/app/rules/store.py')
-      assert.equal(seam.siteTo.file, 'backend/app/rules/read.py')
-      assert.equal(seam.status, 'confirmed')
+      assert.equal(chain.steps[1].seamIn, undefined)
     } finally {
       close()
     }
@@ -228,37 +196,6 @@ describe('reading the business chains of a project', () => {
 })
 
 describe('the pairs that look like one chain but are not joined yet', () => {
-  it('reports two entries that touch the same data but sit in different products', async () => {
-    const { store, project, close } = freshStore()
-    try {
-      entry(store, project, {
-        method: 'POST',
-        path: '/api/monitor-rules',
-        title: '写入监控规则',
-        product: '监控规则',
-      })
-      entry(store, project, {
-        method: 'GET',
-        path: '/api/monitor-rules',
-        title: '读取监控规则',
-        product: '规则中心',
-      })
-      monitorRuleBindings(store)
-
-      const candidates = await buildSeamCandidates({
-        store,
-        codeGraph: null,
-        projectRoot: ROOT,
-        projectId: project.id,
-      })
-
-      // The two entries are already joined by the bindings, so nothing to report.
-      assert.equal(candidates.length, 0)
-    } finally {
-      close()
-    }
-  })
-
   it('reports two entries of one chain that stand next to each other in the code', async () => {
     const { store, project, close } = freshStore()
     try {
@@ -295,7 +232,7 @@ describe('the pairs that look like one chain but are not joined yet', () => {
         ['/api/a', '/api/b'],
       )
       assert.match(candidates[0].reason, /一件事/)
-      assert.match(candidates[0].action, /bind/)
+      assert.match(candidates[0].action, /link/)
     } finally {
       close()
     }
@@ -323,55 +260,4 @@ describe('the pairs that look like one chain but are not joined yet', () => {
     }
   })
 
-  it('reports two entries that share a source without anything recording the direction', async () => {
-    const { store, project, close } = freshStore()
-    try {
-      entry(store, project, {
-        method: 'POST',
-        path: '/api/monitor-rules',
-        title: '写入监控规则',
-        product: '监控规则',
-      })
-      entry(store, project, {
-        method: 'GET',
-        path: '/api/monitor-rules',
-        title: '读取监控规则',
-        product: '规则中心',
-      })
-      // Both entries touch the same file, but the direction between them is
-      // not recorded: one writes, the other only dispatches.
-      rememberBinding(store, {
-        projectRoot: ROOT,
-        method: 'POST',
-        path: '/api/monitor-rules',
-        mode: 'write',
-        site: { file: 'backend/app/rules/store.py', line: 48 },
-        source: { kind: 'file', name: 'user_data/monitor_rules' },
-        status: 'confirmed',
-      })
-      rememberBinding(store, {
-        projectRoot: ROOT,
-        method: 'GET',
-        path: '/api/monitor-rules',
-        mode: 'dispatch',
-        site: { file: 'backend/app/rules/read.py', line: 31 },
-        source: { kind: 'file', name: 'user_data/monitor_rules' },
-        status: 'confirmed',
-      })
-
-      const candidates = await buildSeamCandidates({
-        store,
-        codeGraph: null,
-        projectRoot: ROOT,
-        projectId: project.id,
-      })
-
-      assert.equal(candidates.length, 1)
-      assert.equal(candidates[0].kind, 'data')
-      assert.equal(candidates[0].source.name, 'user_data/monitor_rules')
-      assert.notEqual(candidates[0].products.from, candidates[0].products.to)
-    } finally {
-      close()
-    }
-  })
 })

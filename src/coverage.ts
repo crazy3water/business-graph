@@ -12,7 +12,7 @@
  *   3. **rules** — does the entry carry a written business rule?
  *   4. **decisions** — how many of the places where the code decides
  *      something have been reviewed?
- *   5. **sources** — how many of the data-driven relations are confirmed facts?
+ *   5. **chain** — how many of the relations between boundaries are confirmed facts?
  *
  * The map never guesses. A route that was never analysed is *blank*, not
  * *empty of rules*: the difference matters, because a blank row is an
@@ -25,9 +25,9 @@ import type {
   CoverageMap,
   CoverageRow,
   CoverageWarning,
+  ChainLinkProposal,
   ProductEntry,
   ProjectInfo,
-  RuntimeBinding,
 } from './protocol.js'
 import type { ReviewRecord } from './protocol.js'
 import type { KnowledgeStore } from './store.js'
@@ -57,14 +57,14 @@ export interface CoverageOptions {
  * - `no_capability` — the route has no name in the product's language.
  * - `no_rule` — the route was looked at but carries no rule.
  * - `unreviewed_decisions` — the code decides somewhere nobody has judged.
- * - `candidate_sources` — the data behind the route is still a guess.
+ * - `candidate_links` — a relation of this entry is still waiting for a decision.
  */
 export const GAP_CODES = [
   'not_analysed',
   'no_capability',
   'no_rule',
   'unreviewed_decisions',
-  'candidate_sources',
+  'candidate_links',
 ] as const
 
 /**
@@ -87,7 +87,7 @@ export function buildCoverageMap(
 
   const profiles = store.listProfiles(project.id, 2000)
   const reviews = store.listReviews({ projectId: project.id })
-  const bindings = store.listBindings({ projectId: project.id })
+  const proposals = store.listProposals({ projectId: project.id })
 
   // A review belongs to one entry: the same file and line can be reached
   // from two routes, and the answer given there for one of them says
@@ -100,12 +100,17 @@ export function buildCoverageMap(
     reviewsByEntry.set(key, points)
   }
 
-  const bindingsByEntry = new Map<string, RuntimeBinding[]>()
-  for (const binding of bindings) {
-    const key = entryKey(binding.method, binding.path)
-    const list = bindingsByEntry.get(key) ?? []
-    list.push(binding)
-    bindingsByEntry.set(key, list)
+  // A relation touches two entries: the one that hands the result over and
+  // the one that picks it up.
+  const proposalsByEntry = new Map<string, ChainLinkProposal[]>()
+  for (const proposal of proposals) {
+    if (proposal.status === 'rejected') continue
+    for (const side of [proposal.from, proposal.to]) {
+      const key = entryKey(side.method, side.path)
+      const list = proposalsByEntry.get(key) ?? []
+      list.push(proposal)
+      proposalsByEntry.set(key, list)
+    }
   }
 
   const profileByEntry = new Map<string, ProductEntry>()
@@ -133,7 +138,7 @@ export function buildCoverageMap(
       buildRow(
         profile,
         reviewsByEntry.get(entryKey(profile.method, profile.path)) ?? new Map(),
-        bindingsByEntry.get(entryKey(profile.method, profile.path)) ?? [],
+        proposalsByEntry.get(entryKey(profile.method, profile.path)) ?? [],
       ),
     )
   }
@@ -147,7 +152,7 @@ export function buildCoverageMap(
         state: 'blank',
         rules: 0,
         decisions: { total: 0, confirmed: 0, dismissed: 0, unreviewed: 0 },
-        sources: { total: 0, confirmed: 0 },
+        links: { total: 0, confirmed: 0 },
         hasCapability: false,
         gaps: ['not_analysed', 'no_capability', 'no_rule'],
       })
@@ -197,7 +202,7 @@ export function buildCoverageMap(
 function buildRow(
   profile: ProductEntry,
   entryReviews: Map<string, ReviewRecord>,
-  bindings: RuntimeBinding[],
+  proposals: ChainLinkProposal[],
 ): CoverageRow {
   const rulePoints = new Set<string>()
   for (const rule of profile.rules) {
@@ -233,8 +238,8 @@ function buildRow(
   if (!hasCapability) gaps.push('no_capability')
   if (profile.rules.length === 0) gaps.push('no_rule')
   if (unreviewed > 0) gaps.push('unreviewed_decisions')
-  if (bindings.some((binding) => binding.status !== 'confirmed')) {
-    gaps.push('candidate_sources')
+  if (proposals.some((proposal) => proposal.status === 'pending')) {
+    gaps.push('candidate_links')
   }
 
   return {
@@ -249,9 +254,9 @@ function buildRow(
       dismissed,
       unreviewed,
     },
-    sources: {
-      total: bindings.length,
-      confirmed: bindings.filter((binding) => binding.status === 'confirmed').length,
+    links: {
+      total: proposals.length,
+      confirmed: proposals.filter((proposal) => proposal.status === 'approved').length,
     },
     hasCapability,
     gaps,
@@ -269,13 +274,13 @@ function buildDimensions(rows: CoverageRow[]): CoverageDimension[] {
 
   let decisionsTotal = 0
   let decisionsReviewed = 0
-  let sourcesTotal = 0
-  let sourcesConfirmed = 0
+  let linksTotal = 0
+  let linksConfirmed = 0
   for (const row of rows) {
     decisionsTotal += row.decisions.total
     decisionsReviewed += row.decisions.confirmed + row.decisions.dismissed
-    sourcesTotal += row.sources.total
-    sourcesConfirmed += row.sources.confirmed
+    linksTotal += row.links.total
+    linksConfirmed += row.links.confirmed
   }
 
   const dimensions: Array<{
@@ -314,11 +319,11 @@ function buildDimensions(rows: CoverageRow[]): CoverageDimension[] {
       total: decisionsTotal,
     },
     {
-      key: 'sources',
-      label: 'Sources',
-      hint: 'data-driven relations that are confirmed facts',
-      covered: sourcesConfirmed,
-      total: sourcesTotal,
+      key: 'chain',
+      label: 'Chain',
+      hint: 'relations between boundaries that are confirmed facts',
+      covered: linksConfirmed,
+      total: linksTotal,
     },
   ]
 
@@ -336,8 +341,8 @@ function buildTotals(rows: CoverageRow[]): CoverageMap['totals'] {
   let decisions = 0
   let reviewed = 0
   let dismissed = 0
-  let bindings = 0
-  let confirmedBindings = 0
+  let links = 0
+  let confirmedLinks = 0
   let confirmedEntries = 0
 
   for (const row of rows) {
@@ -345,8 +350,8 @@ function buildTotals(rows: CoverageRow[]): CoverageMap['totals'] {
     decisions += row.decisions.total
     reviewed += row.decisions.confirmed + row.decisions.dismissed
     dismissed += row.decisions.dismissed
-    bindings += row.sources.total
-    confirmedBindings += row.sources.confirmed
+    links += row.links.total
+    confirmedLinks += row.links.confirmed
     if (row.state === 'confirmed') confirmedEntries += 1
   }
 
@@ -357,8 +362,8 @@ function buildTotals(rows: CoverageRow[]): CoverageMap['totals'] {
     decisions,
     reviewedDecisions: reviewed,
     dismissedDecisions: dismissed,
-    bindings,
-    confirmedBindings,
+    links,
+    confirmedLinks,
   }
 }
 
@@ -371,7 +376,7 @@ function rowWeight(row: CoverageRow): number {
   if (!row.hasCapability) weight += 30
   if (row.rules === 0) weight += 20
   weight += row.decisions.unreviewed * 2
-  weight += row.sources.total - row.sources.confirmed
+  weight += row.links.total - row.links.confirmed
   return weight
 }
 
@@ -402,8 +407,8 @@ function emptyMap(warnings: CoverageWarning[]): CoverageMap {
       decisions: 0,
       reviewedDecisions: 0,
       dismissedDecisions: 0,
-      bindings: 0,
-      confirmedBindings: 0,
+      links: 0,
+      confirmedLinks: 0,
     },
     warnings,
   }

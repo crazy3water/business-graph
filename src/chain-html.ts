@@ -44,13 +44,11 @@ function text(value: string | undefined | null): string {
 /** How a seam kind is called in the view. */
 const SEAM_LABELS: Record<string, string> = {
   code: '代码',
-  data: '数据',
   link: '连接',
 }
 
 /** How a candidate kind is called in the view. */
 const CANDIDATE_LABELS: Record<string, string> = {
-  data: '同一份数据',
   code: '代码上相邻',
   missing: '链上没有缝',
 }
@@ -109,10 +107,9 @@ function renderStep(chain: BusinessChain, index: number): string {
     const seam = next.seamIn
     if (seam) {
       const kind = SEAM_LABELS[seam.kind] ?? seam.kind
-      const source = seam.source ? `<span class="seam-source">${text(seam.source.name)}</span>` : ''
       const site = seam.site ? `<span class="seam-site">${text(seam.site.file)}:${seam.site.line}</span>` : ''
       lines.push(
-        `<div class="seam seam-${escapeHtml(seam.kind)}"><span class="seam-kind">${text(kind)}</span>${source}${site}` +
+        `<div class="seam seam-${escapeHtml(seam.kind)}"><span class="seam-kind">${text(kind)}</span>${site}` +
           `<span class="seam-status">${text(seam.status)}</span>` +
           `<p class="seam-detail">${text(seam.detail)}</p></div>`,
       )
@@ -188,7 +185,6 @@ function renderCandidates(candidates: SeamCandidate[]): string {
     lines.push('<ol class="candidate-list">')
     for (const candidate of candidates) {
       const label = CANDIDATE_LABELS[candidate.kind] ?? candidate.kind
-      const source = candidate.source ? `<span class="cand-source">${text(candidate.source.name)}</span>` : ''
       const site = candidate.site
         ? `<span class="cand-site">${text(candidate.site.file)}:${candidate.site.line}</span>`
         : ''
@@ -197,7 +193,7 @@ function renderCandidates(candidates: SeamCandidate[]): string {
           `<div class="cand-head"><span class="cand-kind">${text(label)}</span>` +
           `<code>${text(candidate.from.method)} ${text(candidate.from.path)}</code>` +
           `<span class="cand-arrow">↔</span>` +
-          `<code>${text(candidate.to.method)} ${text(candidate.to.path)}</code>${source}${site}</div>` +
+          `<code>${text(candidate.to.method)} ${text(candidate.to.path)}</code>${site}</div>` +
           `<p class="cand-reason">${text(candidate.reason)}</p>` +
           `<p class="cand-action">${text(candidate.action)}</p>` +
           '</li>',

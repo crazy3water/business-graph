@@ -19,11 +19,6 @@ import type {
   ProductEntry,
   ProductEntrySummary,
   BusinessRule,
-  BindingEvidence,
-  BindingMode,
-  BindingSource,
-  BindingSourceKind,
-  BindingTarget,
   ChainLinkProposal,
   ChainStep,
   CoverageState,
@@ -37,7 +32,6 @@ import type {
   ReviewVerdict,
   RuleEvidence,
   RuleKind,
-  RuntimeBinding,
   SourceRef,
 } from './protocol.js'
 
@@ -286,40 +280,6 @@ function toReview(row: ReviewRow): ReviewRecord {
   }
 }
 
-/** What to write into {@link KnowledgeStore.saveBinding}. */
-export interface SaveBindingInput {
-  /** The project the binding belongs to. */
-  projectId: string
-  /** The entry the binding belongs to. */
-  method?: string
-  /** Route path of the entry. */
-  path?: string
-  /** What the site does with the data. */
-  mode?: BindingMode
-  /** Where in code the relation happens. */
-  site: { file: string; line: number; symbol?: string }
-  /** The data that decides. */
-  source: BindingSource
-  /** The implementations a dispatch site can end up in. */
-  targets?: BindingTarget[]
-  /** How we know. */
-  evidence?: BindingEvidence[]
-  /** `candidate` until somebody confirmed the fact. */
-  status?: 'candidate' | 'confirmed'
-}
-
-/** How to look bindings up. */
-export interface BindingQuery {
-  /** Restrict to one project. */
-  projectId?: string
-  /** Restrict to one entry. */
-  method?: string
-  /** Restrict to one entry. */
-  path?: string
-  /** Restrict to one data source. */
-  sourceName?: string
-}
-
 /** What to write into {@link KnowledgeStore.saveProposal}. */
 export interface SaveProposalInput {
   /** The project the proposal belongs to. */
@@ -389,48 +349,6 @@ function toProposal(row: ProposalRow): ChainLinkProposal {
   }
 }
 
-interface BindingRow {
-  id: string
-  project_id: string
-  method: string
-  path: string
-  mode: string
-  site_file: string
-  site_line: number
-  site_symbol: string
-  source_kind: string
-  source_name: string
-  source_detail: string
-  targets: string
-  evidence: string
-  status: string
-  created_at: number
-  updated_at: number
-}
-function toBinding(row: BindingRow): RuntimeBinding {
-  return {
-    id: row.id,
-    projectId: row.project_id,
-    method: row.method,
-    path: row.path,
-    mode: (row.mode as BindingMode) ?? 'dispatch',
-    site: {
-      file: row.site_file,
-      line: row.site_line,
-      symbol: row.site_symbol || undefined,
-    },
-    source: {
-      kind: (row.source_kind as BindingSourceKind) ?? 'table',
-      name: row.source_name,
-      detail: row.source_detail || undefined,
-    },
-    targets: parseJson<BindingTarget[]>(row.targets, []),
-    evidence: parseJson<BindingEvidence[]>(row.evidence, []),
-    status: (row.status as 'candidate' | 'confirmed') ?? 'candidate',
-    createdAt: row.created_at,
-    updatedAt: row.updated_at,
-  }
-}
 
 interface ProfileRow {
   id: string
@@ -732,6 +650,51 @@ export class KnowledgeStore {
   deleteProfile(id: string): boolean {
     const info = this.db.prepare('DELETE FROM api_profiles WHERE id = ?').run(id)
     this.db.prepare('DELETE FROM api_profiles_fts WHERE profile_id = ?').run(id)
+    return info.changes > 0
+  }
+
+  /**
+   * Drop the parts of the knowledge that can be read again from the code.
+   *
+   * The call chains and the decision points are found in the source; the
+   * rules, the reviews and the relations between the entries were written by
+   * somebody and are kept.
+   *
+   * @returns how many entries were touched.
+   */
+  clearAnalysis(projectId: string): number {
+    const profiles = this.listProfiles(projectId, 2000)
+    const update = this.db.prepare(
+      `UPDATE api_profiles
+          SET chain = '[]', candidates = '[]', coverage = '{}', updated_at = ?
+        WHERE project_id = ?`,
+    )
+    const now = Date.now()
+    for (const profile of profiles) update.run(now, projectId)
+    return profiles.length
+  }
+
+  /**
+   * Forget one project: the registration and everything written about it.
+   *
+   * The rows that belong to the project are removed with it — the profiles,
+   * the reviews, the proposals and the evidence — because the foreign keys
+   * declare the cascade. The glossary carries the project id without a
+   * foreign key, so its rows are cleared here.
+   *
+   * The CodeGraph index of the repository is not touched: it belongs to the
+   * repository, not to this tool.
+   */
+  deleteProject(id: string): boolean {
+    // The search index is kept in step by hand, so its rows go first: once
+    // the profiles are gone there is nothing to select them by.
+    this.db
+      .prepare(
+        'DELETE FROM api_profiles_fts WHERE profile_id IN (SELECT id FROM api_profiles WHERE project_id = ?)',
+      )
+      .run(id)
+    const info = this.db.prepare('DELETE FROM projects WHERE id = ?').run(id)
+    this.db.prepare('DELETE FROM aliases WHERE project_id = ?').run(id)
     return info.changes > 0
   }
 
@@ -1047,125 +1010,6 @@ export class KnowledgeStore {
         input.file.trim(),
         input.line,
       )
-    return info.changes > 0
-  }
-
-  /**
-   * Store a runtime binding: the place where the product is assembled by
-   * data instead of by code.
-   *
-   * The unique key is (project, entry, mode, site, source): recording the
-   * same relation twice updates it instead of piling up rows.
-   */
-  saveBinding(input: SaveBindingInput): RuntimeBinding {
-    const now = Date.now()
-    const method = (input.method ?? '').trim().toUpperCase()
-    const path = (input.path ?? '').trim()
-    const mode = input.mode ?? 'dispatch'
-    const siteFile = input.site.file.trim()
-    if (!siteFile) throw new Error('a binding needs the file of its site')
-    if (!input.source?.name?.trim()) throw new Error('a binding needs a source')
-
-    const existing = this.db
-      .prepare(
-        `SELECT id, created_at FROM api_bindings
-          WHERE project_id = ? AND method = ? AND path = ? AND mode = ?
-            AND site_file = ? AND site_line = ? AND source_name = ?`,
-      )
-      .get(
-        input.projectId,
-        method,
-        path,
-        mode,
-        siteFile,
-        input.site.line ?? 0,
-        input.source.name.trim(),
-      ) as { id: string; created_at: number } | undefined
-
-    const id = existing?.id ?? randomUUID()
-    const createdAt = existing?.created_at ?? now
-
-    this.db
-      .prepare(
-        `INSERT INTO api_bindings (
-           id, project_id, method, path, mode, site_file, site_line, site_symbol,
-           source_kind, source_name, source_detail, targets, evidence, status,
-           created_at, updated_at
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-         ON CONFLICT(project_id, method, path, mode, site_file, site_line, source_name)
-         DO UPDATE SET
-           site_symbol = excluded.site_symbol,
-           source_kind = excluded.source_kind,
-           source_detail = excluded.source_detail,
-           targets = excluded.targets,
-           evidence = excluded.evidence,
-           status = excluded.status,
-           updated_at = excluded.updated_at`,
-      )
-      .run(
-        id,
-        input.projectId,
-        method,
-        path,
-        mode,
-        siteFile,
-        input.site.line ?? 0,
-        input.site.symbol ?? '',
-        input.source.kind ?? 'table',
-        input.source.name.trim(),
-        input.source.detail ?? '',
-        JSON.stringify(input.targets ?? []),
-        JSON.stringify(input.evidence ?? []),
-        input.status ?? 'candidate',
-        createdAt,
-        now,
-      )
-
-    const row = this.db
-      .prepare('SELECT * FROM api_bindings WHERE id = ?')
-      .get(id) as BindingRow | undefined
-    if (!row) throw new Error('the binding was written but cannot be read back')
-    return toBinding(row)
-  }
-
-  /** Every binding, optionally narrowed to one project, entry or source. */
-  listBindings(query: BindingQuery = {}): RuntimeBinding[] {
-    const clauses: string[] = []
-    const params: SQLInputValue[] = []
-    if (query.projectId) {
-      clauses.push('project_id = ?')
-      params.push(query.projectId)
-    }
-    if (query.method) {
-      clauses.push('method = ?')
-      params.push(query.method.toUpperCase())
-    }
-    if (query.path) {
-      clauses.push('path = ?')
-      params.push(query.path)
-    }
-    if (query.sourceName) {
-      clauses.push('source_name = ?')
-      params.push(query.sourceName)
-    }
-    const where = clauses.length ? ` WHERE ${clauses.join(' AND ')}` : ''
-    const rows = this.db
-      .prepare(`SELECT * FROM api_bindings${where} ORDER BY method, path, site_file, site_line`)
-      .all(...params) as unknown as BindingRow[]
-    return rows.map(toBinding)
-  }
-
-  /** One binding by id. */
-  getBinding(id: string): RuntimeBinding | null {
-    const row = this.db
-      .prepare('SELECT * FROM api_bindings WHERE id = ?')
-      .get(id) as BindingRow | undefined
-    return row ? toBinding(row) : null
-  }
-
-  /** Remove one binding. */
-  deleteBinding(id: string): boolean {
-    const info = this.db.prepare('DELETE FROM api_bindings WHERE id = ?').run(id)
     return info.changes > 0
   }
 

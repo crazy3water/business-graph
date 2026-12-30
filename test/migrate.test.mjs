@@ -125,8 +125,13 @@ describe('migrating an old database', () => {
       assert.ok(profile, 'the old profile survives')
       assert.equal(profile.status, 'confirmed')
 
-      // And the new table starts empty.
-      assert.deepEqual(store.listBindings({ projectId: 'p1' }), [])
+      // And the new table starts empty. The tool does not read it any more —
+      // the relations between boundaries are written down as links — but the
+      // table stays, so a database of an older version still opens.
+      const bindings = database.db
+        .prepare('SELECT COUNT(*) AS count FROM api_bindings')
+        .get()
+      assert.equal(bindings.count, 0)
     } finally {
       database.close()
     }

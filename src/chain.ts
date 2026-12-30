@@ -8,22 +8,19 @@
  * reaches the handler of another — decide in which order the chain runs.
  *
  * Nothing here calls a model. The tool only reads what the harness recorded
- * and answers questions about it; the judgement of what a seam means is left
- * to the reader, and `business bind` is how a seam is written down.
+ * and answers questions about it; the judgement of what joins two boundaries
+ * is left to the reader, and `business link` is how a join is written down.
  */
 import type { ChainNode } from './analysis.js'
 import { buildCallChain, chainToSteps, resolveRoute } from './analysis.js'
 import type { CodeGraph, CodeGraphRoute } from './codegraph.js'
 import { slugify } from './model.js'
 import type {
-  BindingMode,
-  BindingSource,
   BusinessRule,
   ChainLinkProposal,
   ChainStep,
   ProductEntry,
   ProfileStatus,
-  RuntimeBinding,
 } from './protocol.js'
 import type { KnowledgeStore } from './store.js'
 
@@ -52,11 +49,9 @@ export function isInfrastructure(file: string): boolean {
 
 /** What joins two steps of a chain. */
 export type SeamKind =
-  /** One entry reaches the handler of the next one in the code. */
+  /** One boundary reaches the handler of the next one in the code. */
   | 'code'
-  /** One entry writes what the next one reads; a table, a file or a service decides. */
-  | 'data'
-  /** One chain hands its result to another chain. */
+  /** One boundary hands its result to another one. */
   | 'link'
 
 /** The join between two steps of a chain. */
@@ -64,14 +59,8 @@ export interface Seam {
   kind: SeamKind
   /** One sentence: what joins the two steps. */
   detail: string
-  /** The data that decides, for a data seam. */
-  source?: { kind: string; name: string }
-  /** What the code does with the data. */
-  mode?: BindingMode
   /** Where the first step hands the data over. */
   site?: { file: string; line: number; symbol?: string }
-  /** Where the second step picks it up. */
-  siteTo?: { file: string; line: number; symbol?: string }
   /** The chain on the other side, for a link seam. */
   toChain?: string
   /** The chain this link starts in, for a link seam. */
@@ -80,8 +69,6 @@ export interface Seam {
   proposalId?: string
   /** `candidate` until somebody confirmed the fact. */
   status: 'candidate' | 'confirmed'
-  /** The binding the seam was read from, when there is one. */
-  bindingId?: string
 }
 
 /** One chain joined to another. */
@@ -177,9 +164,7 @@ export interface ChainEntry {
 export interface SeamCandidate {
   id: string
   kind:
-    /** Both entries touch the same data, but nothing records the direction. */
-    | 'data'
-    /** One entry reaches the other in code, but they are not one chain yet. */
+    /** One boundary reaches the other in code, but they are not one chain yet. */
     | 'code'
     /** They are in one chain, but nothing joins the two steps. */
     | 'missing'
@@ -189,8 +174,6 @@ export interface SeamCandidate {
   action: string
   from: ChainEntry
   to: ChainEntry
-  /** The data the two entries share, when there is one. */
-  source?: { kind: string; name: string }
   /** Where in code the relation happens, when it is known. */
   site?: { file: string; line: number; symbol?: string }
   /** How much the pair can be trusted. */
@@ -256,21 +239,6 @@ function entryKey(entry: ProductEntry): string {
   return `${entry.method.toUpperCase()} ${entry.path}`
 }
 
-/** The key of a binding: the entry it belongs to. */
-function bindingKey(binding: RuntimeBinding): string {
-  return `${binding.method.toUpperCase()} ${binding.path}`
-}
-
-/** The key of a data source: two bindings share a resource when this is equal. */
-function sourceKey(source: BindingSource): string {
-  return `${source.kind}:${source.name}`
-}
-
-/** What a source is called in the product's language. */
-function sourceLabel(source: BindingSource): string {
-  return source.name
-}
-
 /**
  * Read everything the chains need about the entries of a project.
  *
@@ -329,15 +297,13 @@ export async function collectFacts(
 /**
  * Find the joins between the entries.
  *
- * A data seam is a write and a read of the same table, file or service. A
- * code seam is one entry reaching the handler of another. A link seam is a
- * relation a person decided on: the result of one chain is the input of
- * another. All three are facts the tool can read; whether they mean the same
- * business is not decided here.
+ * A code seam is one boundary reaching the handler of another — a fact the
+ * call graph already holds. A link seam is a relation a person decided on:
+ * the result of one boundary is the input of another. Both are facts the tool
+ * can read; whether they mean the same business is not decided here.
  */
 export function findRelations(
   facts: EntryFacts[],
-  bindings: RuntimeBinding[],
   proposals: ChainLinkProposal[] = [],
 ): Relation[] {
   const byKey = new Map(facts.map((fact) => [fact.key, fact]))
@@ -350,44 +316,11 @@ export function findRelations(
       from,
       to,
       seam.kind,
-      seam.source ? `${seam.source.kind}:${seam.source.name}` : '',
       seam.site ? `${seam.site.file}:${seam.site.line}` : '',
     ].join('|')
     if (seen.has(id)) return
     seen.add(id)
     relations.push({ from, to, seam })
-  }
-
-  const bySource = new Map<string, RuntimeBinding[]>()
-  for (const binding of bindings) {
-    const key = sourceKey(binding.source)
-    const list = bySource.get(key) ?? []
-    list.push(binding)
-    bySource.set(key, list)
-  }
-
-  for (const list of bySource.values()) {
-    const writers = list.filter((binding) => binding.mode === 'write')
-    const readers = list.filter((binding) => binding.mode === 'read')
-    for (const writer of writers) {
-      for (const reader of readers) {
-        const from = bindingKey(writer)
-        const to = bindingKey(reader)
-        const fromFact = byKey.get(from)
-        const toFact = byKey.get(to)
-        if (!fromFact || !toFact) continue
-        push(from, to, {
-          kind: 'data',
-          detail: `${fromFact.entry.title || from} 写进 ${sourceLabel(writer.source)}，${toFact.entry.title || to} 把它读出来`,
-          source: { kind: writer.source.kind, name: writer.source.name },
-          mode: 'write',
-          site: writer.site,
-          siteTo: reader.site,
-          status: writer.status === 'confirmed' && reader.status === 'confirmed' ? 'confirmed' : 'candidate',
-          bindingId: writer.id,
-        })
-      }
-    }
   }
 
   for (const from of facts) {
@@ -527,7 +460,6 @@ function seamBetween(
     if (left.seam.status !== right.seam.status) {
       return left.seam.status === 'confirmed' ? -1 : 1
     }
-    if (left.seam.kind !== right.seam.kind) return left.seam.kind === 'data' ? -1 : 1
     return 0
   })[0]
 }
@@ -598,7 +530,7 @@ export function assembleChain(
         gaps.push({
           kind: 'no_seam',
           message: `「${byKey.get(order[index - 1])!.entry.title || order[index - 1]}」和「${fact.entry.title || key}」之间没有找到缝。`,
-          action: '用 `business bind` 记下这两个接口之间的关系，或者确认它们其实是两件事（给不同的 product）。',
+          action: '用 `business link` 记下这两个边界之间的关系，或者确认它们其实是两件事（给不同的 product）。',
         })
       }
     } else {
@@ -613,7 +545,7 @@ export function assembleChain(
         gaps.push({
           kind: 'no_seam',
           message: '这条链只有这一步：它还没有和别的接口接上。',
-          action: '给这个接口记一条 bind，或者把它归到一条更长的业务链上。',
+          action: '给这个边界记一条 link，或者把它归到一条更长的业务链上。',
         })
       }
     }
@@ -667,7 +599,6 @@ export function assembleChain(
   }
   for (const seam of seams) {
     if (seam.site) files.add(seam.site.file)
-    if (seam.siteTo) files.add(seam.siteTo.file)
   }
 
   const gaps: ChainGap[] = []
@@ -675,7 +606,7 @@ export function assembleChain(
     gaps.push({
       kind: 'no_seam',
       message: '这条链上的接口之间没有任何缝。',
-      action: '它们共享数据、共享文件，或者一个调用另一个——把这些关系记下来。',
+      action: '它们共享文件，或者一个调用另一个——把这些关系记下来。',
     })
   }
 
@@ -715,12 +646,11 @@ export async function buildChains(
   options: ChainOptions = {},
 ): Promise<BusinessChain[]> {
   const facts = await collectFacts(input, options)
-  const bindings = input.store.listBindings({ projectId: input.projectId })
   const proposals = input.store.listProposals({
     projectId: input.projectId,
     status: 'approved',
   })
-  const relations = findRelations(facts, bindings, proposals)
+  const relations = findRelations(facts, proposals)
   const groups = groupByProduct(facts)
   const everyKey = new Map(facts.map((fact) => [fact.key, fact]))
   const chains: BusinessChain[] = []
@@ -744,8 +674,7 @@ export async function buildSeamCandidates(
   options: ChainOptions = {},
 ): Promise<SeamCandidate[]> {
   const facts = await collectFacts(input, options)
-  const bindings = input.store.listBindings({ projectId: input.projectId })
-  const relations = findRelations(facts, bindings)
+  const relations = findRelations(facts)
   const byKey = new Map(facts.map((fact) => [fact.key, fact]))
   const candidates: SeamCandidate[] = []
   const seen = new Set<string>()
@@ -779,58 +708,6 @@ export async function buildSeamCandidates(
     if (wasRefused(candidate.from, candidate.to)) return
     seen.add(candidate.id)
     candidates.push(candidate)
-  }
-
-  // Two entries that touch the same data.
-  const bySource = new Map<string, RuntimeBinding[]>()
-  for (const binding of bindings) {
-    const key = sourceKey(binding.source)
-    const list = bySource.get(key) ?? []
-    list.push(binding)
-    bySource.set(key, list)
-  }
-  for (const list of bySource.values()) {
-    const entries = new Map<string, EntryFacts>()
-    for (const binding of list) {
-      const key = bindingKey(binding)
-      const fact = byKey.get(key)
-      if (fact) entries.set(key, fact)
-    }
-    const keys = [...entries.keys()].sort()
-    for (let i = 0; i < keys.length; i += 1) {
-      for (let j = i + 1; j < keys.length; j += 1) {
-        const left = entries.get(keys[i])!
-        const right = entries.get(keys[j])!
-        const source = list[0].source
-        const same = inSameChain(left, right)
-        const joined = relations.some(
-          (relation) =>
-            (relation.from === left.key && relation.to === right.key) ||
-            (relation.from === right.key && relation.to === left.key),
-        )
-        if (joined) continue
-        const id = `data:${left.key}|${right.key}|${sourceKey(source)}`
-        push({
-          id,
-          kind: same ? 'missing' : 'data',
-          reason: same
-            ? `同一条链上的两个接口都碰了 ${source.name}，但中间的关系没有记下来。`
-            : `两个接口都碰了 ${source.name}：${left.entry.title || left.key} 和 ${right.entry.title || right.key}。它们可能是同一件事的两半。`,
-          action: same
-            ? '用 `business bind` 记下谁写、谁读。'
-            : '给它们同一个 product（业务名），或者确认它们确实是两件事。',
-          from: refOf(left),
-          to: refOf(right),
-          source: { kind: source.kind, name: source.name },
-          site: list.find((binding) => binding.site?.file)?.site,
-          status: 'candidate',
-          products: {
-            from: (left.entry.product ?? '').trim(),
-            to: (right.entry.product ?? '').trim(),
-          },
-        })
-      }
-    }
   }
 
   // Two entries that are joined in the code but sit in different products.
@@ -897,7 +774,7 @@ export async function buildSeamCandidates(
           ? `「${left.entry.title || left.key}」和「${right.entry.title || right.key}」都在「${(left.entry.product ?? '').trim()}」这条链上，又都动到了 ${shared[0].file}，却没有人记下它们之间是什么关系。`
           : `两个接口都动到了 ${shared[0].file}：${left.entry.title || left.key} 和 ${right.entry.title || right.key}。代码上它们离得很近。`,
         action: same
-          ? '它们是同一条链里的两步：读一遍代码，记成 bind，说清谁写、谁读。'
+          ? '它们是同一条链里的两步：读一遍代码，用 `business link` 说清谁在前、谁在后。'
           : '它们可能是同一件事的两半：给同一个 product，或者说明为什么不是一条链。',
         from: refOf(left),
         to: refOf(right),

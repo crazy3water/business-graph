@@ -28,12 +28,14 @@ carries `file:line` evidence:
   the work of a human, or of an AI that has read the code — the tool does not decide.
 - **What gets stored is evidence.** Confirmed rules are stored together with the code location they
   were read from, so the next requirement assessment reads them instead of re-reading the code.
-- **Some products are assembled by data, not by code.** "The rules live in a table; the code only
-  holds the implementations; the main flow reads the configuration and loops over the rules it
-  names" is a real shape, and no static analyser can follow it — the analyser does not have the
-  data. The graph has a place for exactly that relation: the **runtime binding**. Whoever can reach
-  the data (an agent with a database connection, a person who knows the product) supplies the
-  missing fact, and the graph draws the path through it.
+- **A boundary is the start of a chain.** An HTTP route, an RPC service, a queue consumer — each one
+  starts a piece of business. CodeGraph knows the routes; the doors it cannot see are written down
+  as **boundary rules** in the repository (`.business-graph/boundaries.yaml`), next to the code they
+  talk about.
+- **What the code does not know, a person or an AI writes down.** The code of one repository cannot
+  show that two entries are one business: that is what crosses a process boundary, a queue or a
+  table. The graph has a place for exactly that: the **link** — a request that waits for a person
+  to accept it, with the reason and the evidence attached.
 
 The wedge this engine is built for today is **product knowledge handover**: when a product changes
 hands, the team needs the business rules and the lines they sit on. Requirement assessment is a
@@ -69,38 +71,29 @@ Node ids are derived from what they point at (`entry:GET /api/alerts`,
 `decision:backend/app/api/alerts.py:113`), so two people analysing the same repository produce the
 same ids and two graph documents can be diffed, merged and kept in version control.
 
-### Runtime bindings: the relations the code cannot show
+### The boundary: the start of a chain
 
-Some products are assembled by data rather than by code. The code says "read the configuration,
-then run every rule it names"; *which* rules that is, and what type each one has, lives in a
-table, a file or a service — a fact only a runtime can supply.
+A boundary is a door of the product: an HTTP route, an RPC service, a queue consumer, a scheduled
+job. CodeGraph sees the routes and nothing else, so the other doors are described by **boundary
+rules** — a small file in the repository:
 
-A **runtime binding** records that relation:
-
-```ts
-{
-  site: { file: 'backend/app/strategy/monitor.py', line: 1092, symbol: '_evaluate_rule' },
-  source: { kind: 'file', name: 'user_data/monitor_rules', detail: '每条规则的 type 字段决定走哪条实现' },
-  targets: [{ file: '...', line: 1194, symbol: '_match_strategy', label: 'strategy 类型：跑策略选股' }],
-  mode: 'dispatch',        // dispatch | read | write
-  evidence: [{ kind: 'query', detail: '12 条规则，4 条 type=ladder，8 条 type=signal' }],
-  status: 'candidate',     // candidate until a human accepts it
-}
+```yaml
+# .business-graph/boundaries.yaml
+version: 1
+rules:
+  - name: rpc-classes
+    kind: rpc
+    scope: class
+    match:
+      annotations: ['@RPC', '@DubboService']
+      path: '**/rpc/**'
+    identity: '{package}.{class}#{method}'
+    chain: '订单'
 ```
 
-In the graph it becomes a `resource` node that connects the entry that writes the data to the
-entry that reads it — two doors that no line of code connects:
-
-```text
-entry(POST /api/rules) ──entry_writes_resource──▶ resource(file:rules)
-entry(GET  /api/rules) ──entry_reads_resource───▶ resource(file:rules)
-                                      │
-symbol(_evaluate_rule) ──symbol_reads_resource──▶ resource(file:rules)
-        └──decision(_evaluate_rule:1092) ──decision_dispatches_to──▶ symbol(_match_strategy)
-```
-
-The evidence travels with the binding, so a later assessment can check the claim instead of
-trusting it.
+The rule says: in the files that look like this, the symbols that carry this annotation are
+boundaries of this kind. The tool reads the file; it writes it when you ask it to. The file lives in
+the repository, so it is reviewed, versioned and shipped with the code it describes.
 
 ## The business chain
 
@@ -108,8 +101,8 @@ A product is rarely one endpoint. It is a line of work: read the rules, decide, 
 The entries that carry the same `product` name are **one chain**, and the seams between them
 decide the order.
 
-A chain is not stored. It is what the profiles and the bindings look like when they are read
-together, so it cannot drift away from the facts:
+A chain is not stored. It is what the profiles look like when they are read together, so it cannot
+drift away from the facts:
 
 ```text
   监控规则                                    模拟盘
@@ -119,13 +112,15 @@ together, so it cannot drift away from the facts:
   POST /api/simulations        ──┘
 ```
 
-The seam between two steps is one of three kinds:
+The seam between two steps is one of two kinds:
 
 | Seam | What it means |
 | --- | --- |
-| `data` | The two entries touch the same data, and a binding says which one writes it |
 | `code` | The two entries stand next to each other in the code, or one reaches the other |
 | `link` | A person decided that the two chains are one |
+
+A chain that is not joined yet falls back to the order the business happens in — it writes, it
+reads, it deletes — and every step without a seam says so, with what would close it.
 
 ### The pairs that look like one thing
 
@@ -133,9 +128,8 @@ The seam between two steps is one of three kinds:
 
 | Kind | The judgement |
 | --- | --- |
-| `data` | The two entries move the same data, and no binding says which one writes it |
 | `code` | The two entries stand next to each other in the code (a shared handler, adjacent files) |
-| `chain` | Two steps of the same chain, with nothing written between them |
+| `missing` | Two steps of the same chain, with nothing written between them |
 
 The tool says where to look; it does not decide what the relation means.
 
@@ -187,7 +181,7 @@ and the tool refuses instead of picking one. Each item succeeds or fails on its 
 does not spoil the round.
 
 **`buildCoverageMap`** answers the question the graph itself cannot: *what does the team still not
-know?* It measures five dimensions — entry, capability, rules, decisions, sources — and gives one
+know?* It measures five dimensions — entry, capability, rules, decisions, chain — and gives one
 row per entry, the worst-known first:
 
 ```text
@@ -261,12 +255,11 @@ business-graph review --method GET --path /api/alerts --items '[
   { "decision": "backend/app/api/alerts.py:140", "action": "dismiss", "reason": "只是空值兜底" }
 ]'
 business-graph coverage                            # what nobody has explained yet
-business-graph bind --method GET --path /api/alerts \
-  --file backend/app/strategy/monitor.py --line 1092 --site-symbol _evaluate_rule \
-  --source user_data/monitor_rules --source-kind file --mode dispatch \
-  --target backend/app/strategy/monitor.py:1194:_match_strategy \
-  --evidence "表里 12 条规则，4 条 type=ladder" --evidence-kind query
-business-graph bindings                                # the relations that are known
+business-graph describe --method GET --path /api/alerts \
+  --chain 预警中心 --title 读取预警列表 --summary "把落盘的预警按时间倒序读出来"
+business-graph boundary list                        # the doors CodeGraph does not know
+business-graph boundary add --name rpc-classes --kind rpc \
+  --annotation '@RPC' --glob '**/rpc/**' --scope class --chain 订单
 business-graph chains                                   # the business chains of the project
 business-graph chain 监控规则                           # one chain: its steps, seams and gaps
 business-graph seams                                    # the pairs that look like one thing
@@ -277,6 +270,8 @@ business-graph reject <id>                              # refuse one
 business-graph serve --port 7317                        # the page, live, with a connect button
 business-graph list                                   # the entries that are known
 business-graph export --out ./graph                   # index.html + graph.json + paths.md
+business-graph uninit --keep                          # forget what the code said, keep the rules
+business-graph uninit --yes                           # forget the project entirely
 ```
 
 Global options: `--home <dir>` (data directory, default `~/.business-graph`), `--project <path>`,
@@ -318,10 +313,10 @@ The main entry points:
 | `confirmTerm(store, input)` | Store one rule with its evidence |
 | `reviewCandidates(store, input)` | Judge a whole round of decision points: confirm them into rules, or dismiss them as plumbing |
 | `buildCoverageMap(store, options)` | The knowledge coverage map: five dimensions, one row per entry, worst-known first |
-| `rememberBinding(store, input)` | Store one runtime binding: the site, the data, the implementations, the evidence |
+| `loadBoundaryRules(root)` / `saveBoundaryRules(root, rules)` | Read and write `.business-graph/boundaries.yaml` |
 | `renderGraphHtml(graph, options)` | Render the graph as one standalone HTML document |
 | `exportGraph(graph, options)` | Write `index.html`, `graph.json` (and `paths.md`) to a folder |
-| `GraphService` | The facade the plugins use: catalog, analyze, stats, project list, bind |
+| `GraphService` | The facade the plugins use: catalog, analyze, describe, uninit, stats, project list |
 
 Subpath exports: `business-graph/model` for the graph types, `business-graph/html` for the renderer.
 
@@ -339,6 +334,10 @@ Subpath exports: `business-graph/model` for the graph types, `business-graph/htm
 `~/.business-graph/business-graph.db` (SQLite). The home directory can be overridden with the
 `BUSINESS_GRAPH_HOME` environment variable or the `--home` flag.
 
+One thing lives in the repository instead: the boundary rules, in
+`.business-graph/boundaries.yaml`. They describe the doors of *this* code, so they belong with it,
+and `business-graph uninit` never touches them.
+
 Every rule gets an evidence row, so "which file does this rule live in" is a query, and an FTS index
 backs the full-text search over the stored knowledge. The library is unique per (project, method,
 path): storing the same entry again **updates** it instead of piling up duplicates.
@@ -347,13 +346,12 @@ path): storing the same entry again **updates** it instead of piling up duplicat
 
 - **This is static analysis.** The tool tells you "the code decides here", not "this request took
   that branch". Covering branches needs one payload per branch and a real run — that is the dynamic
-  layer, which this tool does **not** implement. A runtime binding covers the *shape* of a
-  data-driven assembly (the data decides, and the control goes here) — not that a given request
-  took that path.
-- **Some relations cannot be found by the tool.** When the product is assembled by data, the
-  analyser has no way of knowing what the data holds. That is what runtime bindings are for: the
-  caller (an agent with a database connection, a person who knows the product) supplies the fact,
-  with evidence.
+  layer, which this tool does **not** implement.
+- **Some relations cannot be found by the tool.** When two entries belong to one business because
+  they share a table, or because one feeds the other across a queue, no static analyser can see it:
+  the two halves of a business are usually in two repositories. The tool does not guess — it asks.
+  The caller (an agent with a database connection, a person who knows the product) supplies the
+  fact, with a reason, and the request waits for a decision.
 - **Candidates are noisy.** They are picked by heuristics (`if` / `case` / ternary) with the obvious
   technical conditions filtered out, but "is this line a business rule" is still a human
   confirmation. That is exactly why the graph keeps a confirmed state.

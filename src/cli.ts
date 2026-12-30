@@ -9,6 +9,13 @@
 import { resolve } from 'node:path'
 
 import { buildCallChain, chainToSteps, collectDecisionCandidates, resolveRoute } from './analysis.js'
+import {
+  boundaryRulesPath,
+  describeBoundaryRule,
+  loadBoundaryRules,
+  saveBoundaryRules,
+} from './boundary-rules.js'
+import type { BoundaryRule } from './boundary-rules.js'
 import type { DecisionCandidate } from './analysis.js'
 import { CodeGraph } from './codegraph.js'
 import type { CodeGraphStatus } from './codegraph.js'
@@ -25,15 +32,7 @@ import { renderGraphHtml } from './html.js'
 import { startChainServer } from './serve.js'
 import { KnowledgeStore } from './store.js'
 import { GraphService } from './service.js'
-import type {
-  BindingEvidenceKind,
-  BindingMode,
-  BindingSourceKind,
-  BindingTarget,
-  ChainStep,
-  ProposalStatus,
-  RuleKind,
-} from './protocol.js'
+import type { ChainStep, ProposalStatus, RuleKind } from './protocol.js'
 import { RULE_KINDS } from './protocol.js'
 import { CORE_VERSION } from './version.js'
 
@@ -76,6 +75,12 @@ export async function runCli(options: CliOptions): Promise<number> {
         return 0
       case 'init':
         return await commandInit(options, flags)
+      case 'uninit':
+        return await commandUninit(options, flags)
+      case 'boundary':
+        return await commandBoundary(options, flags, rest)
+      case 'describe':
+        return await commandDescribe(options, flags)
       case 'catalog':
         return await commandCatalog(options, flags)
       case 'analyze':
@@ -94,10 +99,6 @@ export async function runCli(options: CliOptions): Promise<number> {
         return await commandAlias(options, flags, rest)
       case 'aliases':
         return await commandAliases(options, flags)
-      case 'bind':
-        return await commandBind(options, flags)
-      case 'bindings':
-        return await commandBindings(options, flags)
       case 'chains':
         return await commandChains(options, flags)
       case 'chain':
@@ -149,6 +150,7 @@ interface Flags {
  */
 const VALUE_FLAGS = new Set([
   'actor',
+  'annotation',
   'candidates',
   'chain',
   'codegraph-bin',
@@ -157,19 +159,18 @@ const VALUE_FLAGS = new Set([
   'decision',
   'depth',
   'evidence',
-  'evidence-kind',
-  'file',
   'from-method',
+  'glob',
   'from-path',
   'home',
+  'identity',
   'host',
   'items',
   'kind',
   'label',
   'limit',
-  'line',
   'method',
-  'mode',
+  'name',
   'note',
   'out',
   'path',
@@ -178,10 +179,7 @@ const VALUE_FLAGS = new Set([
   'project',
   'reason',
   'rule-id',
-  'site-symbol',
-  'source',
-  'source-detail',
-  'source-kind',
+  'scope',
   'statement',
   'status',
   'summary',
@@ -876,113 +874,6 @@ async function commandCoverage(options: CliOptions, flags: Flags): Promise<numbe
 }
 
 /**
- * Record one data-driven relation.
- *
- * This is the command an agent runs when the static analysis stops: it has
- * found the place where the code reads a configuration and hands the control
- * to whatever the configuration names, and it needs somebody with access to
- * that data — a database, a file, or a person — to say what it holds.
- */
-async function commandBind(options: CliOptions, flags: Flags): Promise<number> {
-  const context = openContext(options, flags)
-  try {
-    const method = flagString(flags, 'method')
-    const path = flagString(flags, 'path')
-    const siteFile = flagString(flags, 'file')
-    const siteLine = Number.parseInt(flagString(flags, 'line') ?? '0', 10)
-    const sourceKind = flagString(flags, 'source-kind') ?? 'table'
-    const sourceName = flagString(flags, 'source')
-    if (!siteFile || !sourceName) {
-      throw new Error(
-        'usage: business-graph bind --file <file> --line <n> --source <name> [--source-kind table|file|config|api|human] [--method <M> --path <P>] [--mode dispatch|read|write] [--site-symbol <name>] [--target <file:line[:symbol]> ...] [--evidence <text>] [--evidence-kind query|human|doc|inference] [--status candidate|confirmed]',
-      )
-    }
-
-    const targets = (flagList(flags, 'target') ?? []).map(parseTarget)
-    const evidence = flagList(flags, 'evidence')?.map((detail) => ({
-      kind: (flagString(flags, 'evidence-kind') ?? 'query') as BindingEvidenceKind,
-      detail,
-      at: new Date().toISOString(),
-    })) ?? []
-
-    const root = resolveRoot(context, options)
-    const service = new GraphService({
-      store: context.store,
-      codeGraph: context.codeGraph,
-      defaultProjectRoot: root,
-    })
-
-    const result = service.bind(root, {
-      method,
-      path,
-      mode: (flagString(flags, 'mode') ?? 'dispatch') as BindingMode,
-      site: {
-        file: siteFile,
-        line: Number.isFinite(siteLine) ? siteLine : 0,
-        symbol: flagString(flags, 'site-symbol'),
-      },
-      source: {
-        kind: sourceKind as BindingSourceKind,
-        name: sourceName,
-        detail: flagString(flags, 'source-detail'),
-      },
-      targets,
-      evidence,
-      status: (flagString(flags, 'status') ?? 'candidate') as 'candidate' | 'confirmed',
-    })
-
-    const lines = [
-      `bound: ${result.binding.source.kind} ${result.binding.source.name} -> ${result.binding.site.file}:${result.binding.site.line}`,
-      `  entry: ${result.binding.method || '(none)'} ${result.binding.path}`.trim(),
-      `  mode:  ${result.binding.mode}`,
-      `  implementations: ${result.binding.targets.map((target) => `${target.file}:${target.line}`).join(', ') || '(none yet)'}`,
-      `  status: ${result.binding.status}`,
-      ...result.warnings.map((warning) => `! ${warning}`),
-    ]
-    emit(context, options, lines.join('\n'), result)
-    return 0
-  } finally {
-    context.database.close()
-  }
-}
-
-/** List the recorded runtime bindings. */
-async function commandBindings(options: CliOptions, flags: Flags): Promise<number> {
-  const context = openContext(options, flags)
-  try {
-    const root = resolveRoot(context, options)
-    const service = new GraphService({
-      store: context.store,
-      codeGraph: context.codeGraph,
-      defaultProjectRoot: root,
-    })
-    const bindings = service.listBindings(root, {
-      method: flagString(flags, 'method'),
-      path: flagString(flags, 'path'),
-      sourceName: flagString(flags, 'source'),
-    })
-    const lines = bindings.map((binding) => {
-      const head = `${binding.method || '-'} ${binding.path}`.trim()
-      const targets = binding.targets
-        .map((target) => `${target.file}:${target.line}`)
-        .join(', ')
-      return [
-        `${head}  [${binding.mode}]  ${binding.source.kind} ${binding.source.name}`,
-        `  site: ${binding.site.file}:${binding.site.line}`,
-        targets ? `  implementations: ${targets}` : '',
-        `  status: ${binding.status}`,
-      ]
-        .filter(Boolean)
-        .join('\n')
-    })
-    emit(context, options, lines.join('\n\n') || 'no runtime binding recorded yet', bindings)
-    return 0
-  } finally {
-    context.database.close()
-  }
-}
-
-/**
  * Ask for two chains to be joined.
  *
  * The request waits for a decision: `approve` says yes, `reject` says no.
@@ -1209,8 +1100,7 @@ function formatChain(chain: BusinessChain): string {
       const seam = next.seamIn
       if (seam) {
         const where = seam.site ? ` · ${seam.site.file}:${seam.site.line}` : ''
-        const source = seam.source ? ` · ${seam.source.name}` : ''
-        lines.push(`     ↓ ${seam.kind}${source}${where}  [${seam.status}]`)
+        lines.push(`     ↓ ${seam.kind}${where}  [${seam.status}]`)
         lines.push(`       ${seam.detail}`)
       } else {
         lines.push('     ↓ （没有缝）')
@@ -1317,7 +1207,6 @@ async function commandSeams(options: CliOptions, flags: Flags): Promise<number> 
         `[${candidate.kind}] ${candidate.from.method} ${candidate.from.path}  ↔  ${candidate.to.method} ${candidate.to.path}`,
         `  ${candidate.reason}`,
         `  → ${candidate.action}`,
-        ...(candidate.source ? [`  source: ${candidate.source.kind} ${candidate.source.name}`] : []),
         ...(candidate.site ? [`  site: ${candidate.site.file}:${candidate.site.line}`] : []),
       ].join('\n'),
     )
@@ -1329,20 +1218,183 @@ async function commandSeams(options: CliOptions, flags: Flags): Promise<number> 
   }
 }
 
+
 /**
- * Read one `--target file:line` or `--target file:line:symbol`.
+ * Forget the project.
+ *
+ * The knowledge of the project is removed; the CodeGraph index of the
+ * repository is not touched, because it belongs to the repository.
  */
-function parseTarget(value: string): BindingTarget {
-  const parts = value.split(':')
-  if (parts.length < 2) throw new Error(`a target needs a file and a line: ${value}`)
-  const line = Number.parseInt(parts[1], 10)
-  if (!Number.isFinite(line) || line < 1) {
-    throw new Error(`a target needs a line number: ${value}`)
+async function commandUninit(options: CliOptions, flags: Flags): Promise<number> {
+  const context = openContext(options, flags)
+  try {
+    const root = resolveRoot(context, options)
+    const service = new GraphService({
+      store: context.store,
+      codeGraph: context.codeGraph,
+      defaultProjectRoot: root,
+    })
+
+    const keep = flagSwitch(flags, 'keep')
+    if (!keep && !flagSwitch(flags, 'yes')) {
+      const preview = service.uninitPreview(root)
+      const lines = [
+        `this would remove everything the tool knows about ${preview.rootPath}:`,
+        `  ${preview.removed.entries} entries, ${preview.removed.rules} rules, ${preview.removed.reviews} reviews, ${preview.removed.proposals} proposals, ${preview.removed.aliases} aliases`,
+        '',
+        'run it again with --yes to remove them,',
+        'or with --keep to drop only what the code says (the call chains and the decision points).',
+      ]
+      options.stderr(`${lines.join('\n')}\n`)
+      return 1
+    }
+
+    const result = service.uninit(root, { keep })
+    const lines = keep
+      ? [
+          `forgot what the code said about ${result.rootPath} (${result.entries} entries)`,
+          'kept: the rules, the reviews and the relations between the entries',
+        ]
+      : [
+          `forgot ${result.rootPath}`,
+          `  removed: ${result.removed.entries} entries, ${result.removed.rules} rules, ${result.removed.reviews} reviews, ${result.removed.proposals} proposals, ${result.removed.aliases} aliases`,
+        ]
+    lines.push('the CodeGraph index and .business-graph/boundaries.yaml are untouched')
+    emit(context, options, lines.join('\n'), result)
+    return 0
+  } finally {
+    context.database.close()
   }
-  return {
-    file: parts[0],
-    line,
-    symbol: parts.length > 2 ? parts.slice(2).join(':') : undefined,
+}
+
+/**
+ * The boundary rules of the repository.
+ *
+ * The rules say how to recognise the doors CodeGraph does not know: an RPC
+ * service, a queue consumer, a scheduled job.
+ */
+async function commandBoundary(
+  options: CliOptions,
+  flags: Flags,
+  positional: string[],
+): Promise<number> {
+  const action = positional[0] ?? 'list'
+  const context = openContext(options, flags)
+  try {
+    const root = resolveRoot(context, options)
+
+    if (action === 'list') {
+      const rules = loadBoundaryRules(root)
+      const lines = rules.map(describeBoundaryRule)
+      emit(
+        context,
+        options,
+        lines.join('\n') || `no boundary rule in ${boundaryRulesPath(root)}`,
+        rules,
+      )
+      return 0
+    }
+
+    if (action === 'add') {
+      const name = flagString(flags, 'name')
+      const kind = flagString(flags, 'kind')
+      if (!name || !kind) {
+        throw new Error(
+          'usage: business-graph boundary add --name <name> --kind http|rpc|mq|job|other [--annotation <a> ...] [--glob <pattern>] [--symbol <pattern>] [--scope class|method] [--identity <template>] [--chain <name>] [--title <text>]',
+        )
+      }
+      const rules = loadBoundaryRules(root)
+      const rule: BoundaryRule = {
+        name,
+        kind: kind as BoundaryRule['kind'],
+      }
+      const annotations = flagList(flags, 'annotation') ?? []
+      const glob = flagString(flags, 'glob')
+      const symbol = flagString(flags, 'symbol')
+      if (annotations.length > 0 || glob || symbol) {
+        rule.match = {}
+        if (annotations.length > 0) rule.match.annotations = annotations
+        if (glob) rule.match.path = glob
+        if (symbol) rule.match.symbol = symbol
+      }
+      const scope = flagString(flags, 'scope')
+      if (scope === 'class' || scope === 'method') rule.scope = scope
+      const identity = flagString(flags, 'identity')
+      if (identity) rule.identity = identity
+      const chain = flagString(flags, 'chain')
+      if (chain) rule.chain = chain
+      const title = flagString(flags, 'title')
+      if (title) rule.title = title
+
+      const index = rules.findIndex((item) => item.name === name)
+      if (index >= 0) rules[index] = rule
+      else rules.push(rule)
+      const path = saveBoundaryRules(root, rules)
+      emit(context, options, `rule saved: ${describeBoundaryRule(rule)}  →  ${path}`, rule)
+      return 0
+    }
+
+    if (action === 'rm') {
+      const name = positional[1] ?? flagString(flags, 'name')
+      if (!name) {
+        throw new Error('usage: business-graph boundary rm <name>')
+      }
+      const rules = loadBoundaryRules(root)
+      const kept = rules.filter((rule) => rule.name !== name)
+      if (kept.length === rules.length) {
+        throw new Error(`no rule named "${name}" in ${boundaryRulesPath(root)}`)
+      }
+      const path = saveBoundaryRules(root, kept)
+      emit(context, options, `rule removed: ${name}  →  ${path}`, { name })
+      return 0
+    }
+
+    throw new Error('usage: business-graph boundary list|add|rm')
+  } finally {
+    context.database.close()
+  }
+}
+
+/**
+ * Write down what a boundary is: the chain it belongs to, its name, its
+ * summary. The analysis said what the code does; this says what the business
+ * calls it.
+ */
+async function commandDescribe(options: CliOptions, flags: Flags): Promise<number> {
+  const context = openContext(options, flags)
+  try {
+    const method = flagString(flags, 'method')
+    const path = flagString(flags, 'path')
+    if (!method || !path) {
+      throw new Error(
+        'usage: business-graph describe --method <METHOD> --path <PATH> [--chain <name>] [--title <text>] [--summary <text>]',
+      )
+    }
+    const root = resolveRoot(context, options)
+    const service = new GraphService({
+      store: context.store,
+      codeGraph: context.codeGraph,
+      defaultProjectRoot: root,
+    })
+    const result = service.describe(root, {
+      method,
+      path,
+      chain: flagString(flags, 'chain'),
+      title: flagString(flags, 'title'),
+      summary: flagString(flags, 'summary'),
+    })
+    const changed = Object.entries(result.changed)
+      .filter(([, value]) => value)
+      .map(([key]) => key)
+    emit(
+      context,
+      options,
+      `described ${method} ${path}: ${changed.length > 0 ? changed.join(', ') : 'nothing changed'}`,
+      result,
+    )
+    return 0
+  } finally {
+    context.database.close()
   }
 }
 
@@ -1494,37 +1546,52 @@ function printHelp(options: CliOptions): void {
       '  business-graph <command> [options]',
       '',
       '命令：',
+      '',
+      '  看代码：',
       '  init [--project <path>]              登记仓库，读取 CodeGraph 索引',
+      '  uninit [--keep] [--yes]              忘记这个仓库（--keep 只清分析缓存）',
       '  catalog [--method M] [--contains s]  列出仓库里的入口',
       '  analyze <METHOD> <PATH>              分析一个入口：调用链 + 决策点',
       '  analyze --all [--method M] [--contains s] [--limit n]',
       '                                       扫完项目里所有入口（大项目要跑几分钟）',
       '         [--with-pages]               连前端的页面路由一起算',
       '         [--candidates n]            每个入口最多记多少个决策点（默认 24）',
-      '  resolve <term>                       这个词指的是产品的哪一块',
-      '  paths <term>                         改动这个词会碰到什么',
+      '',
+      '  写业务知识：',
+      '  describe --method M --path P \\',
+      '            [--chain <链名>] [--title <名字>] [--summary <一句话>]',
+      '                                        给入口起业务名，认领它属于哪条链',
       '  confirm --method M --path P \\',
       '         --decision <file:line> \\',
       '         --title <规则名> --statement <规则说明> --kind <kind>',
       '                                        把一个决策点沉淀成产品规则',
       '  review --method M --path P --items <json>',
       '                                        批量评审决策点：确认成规则，或标记为无关',
-      '  coverage [--limit <n>]                知识覆盖率地图：还有什么没人讲清楚',
+      '  resolve <term>                       这个词指的是产品的哪一块',
+      '  paths <term>                         改动这个词会碰到什么',
       '  alias <term> --target <node id>      给节点起一个业务名字',
       '  aliases                              列出业务名字',
-      '  bind --file <file> --line <n> \\',
-      '       --source <name> [--source-kind table|file|config|api|human] \\',
-      '       [--method M --path P] [--mode dispatch|read|write] \\',
-      '       [--target <file:line[:symbol]> ...] [--evidence <text>]',
-      '                                       记录一处「由数据决定」的装配关系',
-      '  bindings                             列出运行时绑定',
-      '  chains [--product <name>] [--live]  列出业务链：接口按业务名排成一条链',
+      '  coverage [--limit <n>]               知识覆盖率地图：还有什么没人讲清楚',
+      '',
+      '  串业务链：',
+      '  chains [--product <name>] [--live]   列出业务链：入口按业务名排成一条链',
       '  chain <name> [--live]                看一条链：每一步的代码、缝和空缺',
-      '  seams [--live]                       列出还没接上的接口对：它们可能是一件事的两半',
+      '  seams [--live]                       列出还没接上的入口对：它们可能是一件事的两半',
       '  propose link <链 A> <链 B>             申请把两条业务链连起来（等审批）',
       '  proposals [--status <s>] [--chain <name>]  列出连接申请',
       '  approve [<id> ...] [--all] [--chain <name>]  通过连接申请',
       '  reject [<id> ...] [--all] [--chain <name>]   否决连接申请',
+      '',
+      '  补上 CodeGraph 不知道的门：',
+      '  boundary list                        列出边界规则（RPC / MQ / 定时任务）',
+      '  boundary add --name <n> --kind rpc|mq|job|http \\',
+      '           [--annotation <a> ...] [--glob <pattern>] [--symbol <pattern>] \\',
+      '           [--scope class|method] [--identity <模板>] [--chain <链名>]',
+      '           [--title <名字>]',
+      '                                        写一条规则：这个形状的代码就是一个入口',
+      '  boundary rm <name>                   删掉一条规则',
+      '',
+      '  输出：',
       '  serve [--port <n>]                    起一个本地页面，链上可点「连接」提交申请',
       '  list                                 列出已知入口',
       '  export [--out <dir>] [--term <term>] [--limit n] [--live]',
