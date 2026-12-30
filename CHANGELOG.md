@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.2] - 2026-12-31
+
+The release forgot its own number.
+
+### Fixed
+
+- **The version the tool reports is the version that was published** —
+  `src/version.ts` still said `0.3.0` when `0.3.1` went out, so the tool
+  claimed a version that was not the one on npm. The test that holds the two
+  together caught it after the fact; the number is now `0.3.2`.
+
+
 ## [0.3.1] - 2026-12-31
 
 The smoke test on a real repository found three things that did not add up.
