@@ -1,15 +1,8 @@
-# Issue for colbymchenry/codegraph: how another program starts CodeGraph on Windows
-
-> Ready to file at <https://github.com/colbymchenry/codegraph/issues/new>.
-> Copy everything below the line.
-
----
-
-## Title
-
-On Windows there is no codegraph.exe, so another program cannot spawn you by name
-
-## Body
+<!--
+Title: On Windows there is no codegraph.exe, so another program cannot spawn you by name
+Repo:  colbymchenry/codegraph
+File:  gh issue create --repo colbymchenry/codegraph --title "On Windows there is no codegraph.exe, so another program cannot spawn you by name" --body-file docs/issues/codegraph-windows-entry.md
+-->
 
 ### What happens
 
@@ -29,7 +22,7 @@ of the installed package and run it with our own Node:
 
 ```js
 // <prefix>/lib/node_modules/@colbymchenry/codegraph/npm-shim.js
-const plan = { file: process.execPath, args: [entry, ...args] }
+const plan = { file: process.execPath, args: [entry, ...args] };
 ```
 
 It works, but every tool that talks to CodeGraph has to write the same workaround, and it depends

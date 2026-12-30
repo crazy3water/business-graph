@@ -1,15 +1,8 @@
-# Issue: the CodeGraph CLI is spawned by name, which cannot work on Windows
-
-> Ready to file at <https://github.com/crazy3water/business-graph/issues/new>.
-> Copy everything below the line.
-
----
-
-## Title
-
-The CodeGraph CLI is spawned by name, so nothing works on Windows
-
-## Body
+<!--
+Title: The CodeGraph CLI is spawned by name, so nothing works on Windows
+Repo:  crazy3water/business-graph
+File:  gh issue create --repo crazy3water/business-graph --title "The CodeGraph CLI is spawned by name, so nothing works on Windows" --body-file docs/issues/windows-codegraph-spawn.md
+-->
 
 ### What happens
 
