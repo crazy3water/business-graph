@@ -871,7 +871,7 @@ export class GraphService {
    * The pairs of entries that look like one chain but are not joined yet.
    *
    * The tool reports where to look; it does not decide what the relation
-   * means. `business bind` is how the answer is written down.
+   * means. `business-graph propose link` is how the answer is written down.
    */
   async seams(rootPath: string, options: ChainOptions = {}): Promise<SeamResult> {
     const root = resolve(rootPath)
@@ -898,6 +898,11 @@ export class GraphService {
    * own. When no entry is named, the last step of the first chain and the
    * first step of the second one are used — the place where the result is
    * handed over is where the two chains meet.
+   *
+   * Two steps of the *same* chain can be linked as well, when both of them
+   * are named: that is how a person says which one happens first. The order
+   * of a chain is what the seams decide, and a seam nobody wrote down leaves
+   * the order to the fallback.
    */
   async proposeLink(rootPath: string, input: ProposeLinkInput): Promise<ProposalResult> {
     const root = resolve(rootPath)
@@ -917,8 +922,11 @@ export class GraphService {
     const toChain = this.findChain(chains, input.to)
     if (!fromChain) throw new Error(`there is no chain named ${input.from}`)
     if (!toChain) throw new Error(`there is no chain named ${input.to}`)
-    if (fromChain.name === toChain.name) {
-      throw new Error(`${fromChain.name} and ${toChain.name} are the same chain`)
+    const sameChain = fromChain.name === toChain.name
+    if (sameChain && (!input.fromEntry || !input.toEntry)) {
+      throw new Error(
+        `name both steps when they belong to the same chain: ${fromChain.name} has no other way to know which one comes first`,
+      )
     }
 
     const fromEntry = input.fromEntry
@@ -929,6 +937,9 @@ export class GraphService {
       : toChain.steps[0]
     if (!fromEntry) throw new Error(`${fromChain.name} has no step to start from`)
     if (!toEntry) throw new Error(`${toChain.name} has no step to end at`)
+    if (fromEntry.method === toEntry.method && fromEntry.path === toEntry.path) {
+      throw new Error('a step cannot be linked to itself')
+    }
 
     const proposal = this.store.saveProposal({
       projectId: project.id,

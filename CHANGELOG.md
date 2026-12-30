@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-12-31
+
+The smoke test on a real repository found three things that did not add up.
+
+### Fixed
+
+- **Two steps of the same chain can be linked** — the tool refused to link a
+  chain to itself, yet that is exactly what a person means when they say
+  "this one happens before that one". Both steps have to be named now; then the
+  link says which of them comes first, and the chain is ordered by it.
+- **A pair somebody joined is not a candidate any more** — the seam list
+  forgot the decisions that were made, so it kept offering pairs that had
+  already been approved. The approved links are facts now too.
+- **The advice names a command that exists** — the seams said `business link`,
+  which never existed; the command is `business-graph propose link`.
+
+
 ## [0.3.0] - 2026-12-31
 
 The tool had one way to say "these two entries belong together", and it was the wrong one.

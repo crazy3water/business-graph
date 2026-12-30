@@ -885,12 +885,12 @@ async function commandPropose(
 ): Promise<number> {
   const kind = positional[0] ?? 'link'
   if (kind !== 'link') {
-    throw new Error('usage: business-graph propose link <chain A> <chain B> [--reason <text>] [--evidence <file:line>] [--from-method <METHOD> --from-path <PATH>] [--to-method <METHOD> --to-path <PATH>]')
+    throw new Error('usage: business-graph propose link <chain A> <chain B> [--reason <text>] [--evidence <file:line>] [--from-method <METHOD> --from-path <PATH>] [--to-method <METHOD> --to-path <PATH>]  (when both chains are the same, name both steps)')
   }
   const from = positional[1]
   const to = positional[2]
   if (!from || !to) {
-    throw new Error('usage: business-graph propose link <chain A> <chain B> [--reason <text>] [--evidence <file:line>] [--from-method <METHOD> --from-path <PATH>] [--to-method <METHOD> --to-path <PATH>]')
+    throw new Error('usage: business-graph propose link <chain A> <chain B> [--reason <text>] [--evidence <file:line>] [--from-method <METHOD> --from-path <PATH>] [--to-method <METHOD> --to-path <PATH>]  (when both chains are the same, name both steps)')
   }
 
   const context = openContext(options, flags)
@@ -1578,6 +1578,8 @@ function printHelp(options: CliOptions): void {
       '  chain <name> [--live]                看一条链：每一步的代码、缝和空缺',
       '  seams [--live]                       列出还没接上的入口对：它们可能是一件事的两半',
       '  propose link <链 A> <链 B>             申请把两条业务链连起来（等审批）',
+      '           [--from-method M --from-path P]',
+      '           [--to-method M --to-path P]  同一条链的两步也要点名，才知道谁在前',
       '  proposals [--status <s>] [--chain <name>]  列出连接申请',
       '  approve [<id> ...] [--all] [--chain <name>]  通过连接申请',
       '  reject [<id> ...] [--all] [--chain <name>]   否决连接申请',

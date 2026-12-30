@@ -9,7 +9,7 @@
  *
  * Nothing here calls a model. The tool only reads what the harness recorded
  * and answers questions about it; the judgement of what joins two boundaries
- * is left to the reader, and `business link` is how a join is written down.
+ * is left to the reader, and `business-graph propose link` is how a join is written down.
  */
 import type { ChainNode } from './analysis.js'
 import { buildCallChain, chainToSteps, resolveRoute } from './analysis.js'
@@ -483,7 +483,10 @@ export function assembleChain(
   const linkRelations = relations.filter(
     (relation) =>
       relation.seam.kind === 'link' &&
-      (keys.includes(relation.from) || keys.includes(relation.to)),
+      (keys.includes(relation.from) || keys.includes(relation.to)) &&
+      // A link between two steps of this chain says which one comes first;
+      // it is an order, not a relation to another chain.
+      !(keys.includes(relation.from) && keys.includes(relation.to)),
   )
   const order = orderEntries(keys, groupRelations, businessRank)
 
@@ -530,7 +533,7 @@ export function assembleChain(
         gaps.push({
           kind: 'no_seam',
           message: `「${byKey.get(order[index - 1])!.entry.title || order[index - 1]}」和「${fact.entry.title || key}」之间没有找到缝。`,
-          action: '用 `business link` 记下这两个边界之间的关系，或者确认它们其实是两件事（给不同的 product）。',
+          action: '用 `business-graph propose link` 记下这两个边界之间的关系，或者确认它们其实是两件事（给不同的 product）。',
         })
       }
     } else {
@@ -545,7 +548,7 @@ export function assembleChain(
         gaps.push({
           kind: 'no_seam',
           message: '这条链只有这一步：它还没有和别的接口接上。',
-          action: '给这个边界记一条 link，或者把它归到一条更长的业务链上。',
+          action: '给这个边界提一条 link 申请（`business-graph propose link`），或者把它归到一条更长的业务链上。',
         })
       }
     }
@@ -674,7 +677,13 @@ export async function buildSeamCandidates(
   options: ChainOptions = {},
 ): Promise<SeamCandidate[]> {
   const facts = await collectFacts(input, options)
-  const relations = findRelations(facts)
+  // The relations somebody decided on are facts too: a pair that was joined
+  // is not a candidate any more.
+  const proposals = input.store.listProposals({
+    projectId: input.projectId,
+    status: 'approved',
+  })
+  const relations = findRelations(facts, proposals)
   const byKey = new Map(facts.map((fact) => [fact.key, fact]))
   const candidates: SeamCandidate[] = []
   const seen = new Set<string>()
@@ -774,7 +783,7 @@ export async function buildSeamCandidates(
           ? `「${left.entry.title || left.key}」和「${right.entry.title || right.key}」都在「${(left.entry.product ?? '').trim()}」这条链上，又都动到了 ${shared[0].file}，却没有人记下它们之间是什么关系。`
           : `两个接口都动到了 ${shared[0].file}：${left.entry.title || left.key} 和 ${right.entry.title || right.key}。代码上它们离得很近。`,
         action: same
-          ? '它们是同一条链里的两步：读一遍代码，用 `business link` 说清谁在前、谁在后。'
+          ? '它们是同一条链里的两步：读一遍代码，用 `business-graph propose link` 说清谁在前、谁在后。'
           : '它们可能是同一件事的两半：给同一个 product，或者说明为什么不是一条链。',
         from: refOf(left),
         to: refOf(right),

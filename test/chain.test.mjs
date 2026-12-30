@@ -238,6 +238,53 @@ describe('the pairs that look like one chain but are not joined yet', () => {
     }
   })
 
+  it('forgets a pair somebody joined', async () => {
+    const { store, project, close } = freshStore()
+    try {
+      entry(store, project, {
+        method: 'POST',
+        path: '/api/a',
+        title: '第一步',
+        product: '一件事',
+        chain: [{ symbol: 'save', file: 'backend/app/one_thing.py', line: 10, role: 'handler' }],
+      })
+      entry(store, project, {
+        method: 'GET',
+        path: '/api/b',
+        title: '第二步',
+        product: '一件事',
+        chain: [{ symbol: 'load', file: 'backend/app/one_thing.py', line: 30, role: 'handler' }],
+      })
+
+      const before = await buildSeamCandidates({
+        store,
+        codeGraph: null,
+        projectRoot: ROOT,
+        projectId: project.id,
+      })
+      assert.equal(before.length, 1, 'the pair is waiting to be joined')
+
+      const proposal = store.saveProposal({
+        projectId: project.id,
+        kind: 'chain_link',
+        from: { method: 'POST', path: '/api/a', product: '一件事' },
+        to: { method: 'GET', path: '/api/b', product: '一件事' },
+        reason: '第一步写完，第二步读它',
+      })
+      store.decideProposal(proposal.id, 'approved')
+
+      const after = await buildSeamCandidates({
+        store,
+        codeGraph: null,
+        projectRoot: ROOT,
+        projectId: project.id,
+      })
+      assert.equal(after.length, 0, 'a joined pair is not a candidate any more')
+    } finally {
+      close()
+    }
+  })
+
   it('does not report the neighbours of a chain just because they are neighbours', async () => {
     const { store, project, close } = freshStore()
     try {

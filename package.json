@@ -1,6 +1,6 @@
 {
   "name": "business-graph",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "Bind product knowledge to code: a graph of entries, rules, decisions and symbols, so that a change can be traced before it is written.",
   "type": "module",
   "license": "MIT",
