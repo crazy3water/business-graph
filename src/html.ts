@@ -290,6 +290,20 @@ const SCRIPT = String.raw`
     entry_reaches_symbol: '运行时到达', decision_dispatches_to: '派发到实现'
   }
   const LABEL_SCALE = 0.75
+  /* The size of a node carries the hierarchy: an entry is the thing the
+     customer looks for, a symbol is the dust between them. */
+  const KIND_SIZE = {
+    entry: { dot: 8, ring: 13 }, capability: { dot: 7, ring: 11 },
+    rule: { dot: 7, ring: 11 }, resource: { dot: 5.5, ring: 9 },
+    decision: { dot: 4, ring: 7 }, symbol: { dot: 3, ring: 5.5 },
+    other: { dot: 5, ring: 9 }
+  }
+  /* These are named on purpose: the customer should be able to read the
+     entries and the rules without zooming in first. */
+  const ALWAYS_LABEL = { entry: true, rule: true, capability: true }
+  /* Symbols are the call-chain steps. They are the most numerous node kind
+     and the least telling, so they stay out of the way until asked for. */
+  const DEFAULT_OFF = { symbol: true }
   function byId(id) { return document.getElementById(id) }
   function str(value) { return value === null || value === undefined ? '' : String(value) }
   function el(tag, cls, text) {
@@ -425,10 +439,11 @@ const SCRIPT = String.raw`
       group.setAttribute('data-id', node.id)
       const tip = svgEl('title', {})
       tip.textContent = node.label + ' · ' + kindNameOf(node)
-      const label = svgEl('text', { class: 'label', x: 11, y: 4 })
+      const size = KIND_SIZE[node.kindKey] || KIND_SIZE.other
+      const label = svgEl('text', { class: 'label', x: size.dot + 6, y: 4 })
       label.textContent = node.label
-      group.appendChild(tip); group.appendChild(svgEl('circle', { class: 'ring', r: 9 }))
-      group.appendChild(svgEl('circle', { class: 'dot', r: 5 })); group.appendChild(label)
+      group.appendChild(tip); group.appendChild(svgEl('circle', { class: 'ring', r: size.ring }))
+      group.appendChild(svgEl('circle', { class: 'dot', r: size.dot })); group.appendChild(label)
       node.el = group; gNodes.appendChild(group)
     }
   }
@@ -449,20 +464,28 @@ const SCRIPT = String.raw`
     for (let i = 0; i < nodes.length; i++) {
       const node = nodes[i]
       if (!node.el) continue
-      const show = node === state.selected || node === state.hovered || state.scale >= LABEL_SCALE; node.el.classList.toggle('show-label', show)
+      const show = node === state.selected || node === state.hovered || state.scale >= LABEL_SCALE || ALWAYS_LABEL[node.kindKey] === true; node.el.classList.toggle('show-label', show)
     }
   }
   function buildList() {
     listEl.textContent = ''
-    for (let i = 0; i < nodes.length; i++) {
-      const node = nodes[i]; const item = el('li', 'node-item'); item.setAttribute('data-id', node.id); item.appendChild(el('span', 'node-label', node.label))
+    /* The list is read from the top, so the entries and the rules — the
+       things a customer names — come first, then the details. */
+    const ordered = nodes.slice().sort(function (a, b) {
+      const kind = KIND_ORDER.indexOf(a.kindKey) - KIND_ORDER.indexOf(b.kindKey)
+      if (kind !== 0) return kind
+      if (b.degree !== a.degree) return b.degree - a.degree
+      return String(a.label).localeCompare(String(b.label))
+    })
+    for (let i = 0; i < ordered.length; i++) {
+      const node = ordered[i]; const item = el('li', 'node-item'); item.setAttribute('data-id', node.id); item.appendChild(el('span', 'node-label', node.label))
       item.appendChild(el('span', 'badge ' + kindClass(node), kindNameOf(node))); item.appendChild(el('span', 'node-sub', node.file ? node.file + (node.line ? ':' + node.line : '') : node.id))
       node.listEl = item; listEl.appendChild(item)
     }
     if (listEmpty) listEl.appendChild(listEmpty)
   }
-  function makeToggle(name, count, swatchClass, onToggle) {
-    const label = el('label', 'check'); const input = document.createElement('input'); input.type = 'checkbox'; input.checked = true; input.addEventListener('change', onToggle)
+  function makeToggle(name, count, swatchClass, onToggle, checked) {
+    const label = el('label', 'check'); const input = document.createElement('input'); input.type = 'checkbox'; input.checked = checked !== false; input.addEventListener('change', onToggle)
     label.appendChild(input)
     if (swatchClass) label.appendChild(el('span', 'swatch ' + swatchClass))
     label.appendChild(el('span', 'check-label', name)); label.appendChild(el('span', 'check-count', String(count)))
@@ -480,10 +503,10 @@ const SCRIPT = String.raw`
     }
     order.sort(function (a, b) { return KIND_ORDER.indexOf(a) - KIND_ORDER.indexOf(b) })
     for (let j = 0; j < order.length; j++) {
-      const key = order[j]; kindToggles[key] = true
+      const key = order[j]; const on = DEFAULT_OFF[key] !== true; kindToggles[key] = on
       filterBox.appendChild(makeToggle(kindName(key), counts[key], 'kind-' + key, function () {
         kindToggles[key] = !kindToggles[key]; applyFilters()
-      }))
+      }, on))
     }
     filterBox.appendChild(makeToggle('只看已确认', confirmed, null, function () {
       confirmedOnly = !confirmedOnly; applyFilters()
@@ -829,7 +852,8 @@ ${STYLE}
       <div class="empty-state" id="empty-state" hidden>
         <div class="empty-card">
           <h2>暂无节点</h2>
-          <p>这份图谱还是空的。先对代码跑一次分析，把入口、能力和规则写进图里，再回到这里查看。</p>
+          <p>这份图谱还是空的 —— 图里只放已经写下来的东西。先分析一个入口，把它的调用链和判断点写进图里：</p>
+          <p><code>business-graph analyze GET /api/alerts --project .</code></p>
         </div>
       </div>
     </section>

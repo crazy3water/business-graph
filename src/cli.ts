@@ -333,6 +333,11 @@ async function commandInit(options: CliOptions, flags: Flags): Promise<number> {
         `note: ${root} has no CodeGraph index. Run \`codegraph init ${root}\` — the tool reads the index, it does not build one.\n`,
       )
     }
+    options.stderr(
+      `next: the graph holds what has been written down, and nothing has been written down yet.\n` +
+        `      business-graph analyze GET /api/alerts --project ${root}   # read one entry into the graph\n` +
+        `      business-graph export --project ${root} --out ./graph      # then draw it\n`,
+    )
     return 0
   } finally {
     context.database.close()

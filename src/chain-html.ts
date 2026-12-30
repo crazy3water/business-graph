@@ -277,7 +277,8 @@ export function renderChainViewHtml(view: ChainView): string {
 
   if (chains.length === 0) {
     lines.push(
-      '<p class="chain-empty">还没有业务链。给入口填上 product（业务名），同名的入口就会排成一条链。</p>',
+      '<p class="chain-empty">还没有业务链。给入口填上 product（业务名），同名的入口就会排成一条链。<br>' +
+        '<code>business-graph analyze GET /api/alerts --product 监控规则 --title "读取监控规则"</code></p>',
     )
   }
   for (const chain of chains) {

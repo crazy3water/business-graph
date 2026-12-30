@@ -190,15 +190,14 @@ export function buildGraph(
       }
 
       // The symbol that owns the branch, when the chain knows it.
-      let owner = false
       for (const step of chain) {
         if (step.file !== candidate.file) continue
-        owner = true
         addEdge(symbolNodeId(step.file, step.symbol), decisionId, 'symbol_contains_decision')
       }
-      if (!owner) {
-        addEdge(entryId, decisionId, 'entry_contains_decision')
-      }
+      // The entry owns every branch inside its own chain. This is the edge
+      // that survives when the symbols are folded away, so the picture still
+      // says "this interface, these decisions" without the dust between them.
+      addEdge(entryId, decisionId, 'entry_contains_decision')
     }
 
     // The rules and the decisions they point at.
@@ -409,6 +408,7 @@ export function buildGraph(
         )
       }
       addEdge(entryId, siteSymbolId, 'entry_reaches_symbol')
+      addEdge(entryId, siteDecisionId, 'entry_contains_decision')
       addEdge(
         entryId,
         resourceId,

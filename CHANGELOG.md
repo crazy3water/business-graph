@@ -7,6 +7,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.3] - 2026-12-30
+
+The page was full of nodes and short of meaning.
+
+### Changed
+
+- **The graph says what a customer came for** — an entry is drawn bigger than
+  a decision point, and the entries and the rules carry their name at any
+  zoom. Before, every node was the same five pixels wide and unnamed until
+  you zoomed in.
+- **The symbols are folded away by default** — the call-chain steps are the
+  most numerous node kind and the least telling, so they stay behind a
+  filter until they are asked for.
+- **An entry owns its branches** — the graph now links every interface to the
+  decisions inside its own chain, so the picture reads "this interface, these
+  decisions" once the symbols are folded away.
+- **The list starts with the entries** — the entries and the rules come
+  first, the details follow.
+- **`init` says what to do next** — it prints the two commands that fill the
+  graph, because a registered project is not a graph yet.
+- **An empty page says how to start** — the empty state names the command
+  that writes the first entry into it.
+
 ## [0.2.2] - 2026-12-30
 
 The flags that point at CodeGraph now read their value.
