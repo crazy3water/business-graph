@@ -74,7 +74,7 @@ export function buildGraph(
     }
   }
 
-  const limit = Math.max(1, Math.min(options.limit ?? 200, 2000))
+  const limit = Math.max(1, Math.min(options.limit ?? 2000, 2000))
   const { profiles } = store.queryProfiles({ projectId: project.id, limit })
   const entries = profiles
     .map((summary) => store.getProfile(summary.id))

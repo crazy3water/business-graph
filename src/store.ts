@@ -701,7 +701,7 @@ export class KnowledgeStore {
    * summaries; this one answers "what do I know about this project" and
    * returns the full entries, which is what the coverage map is built from.
    */
-  listProfiles(projectId?: string, limit = 500): ProductEntry[] {
+  listProfiles(projectId?: string, limit = 2000): ProductEntry[] {
     const capped = Math.max(1, Math.min(limit, 2000))
     const rows = (
       projectId
@@ -743,7 +743,7 @@ export class KnowledgeStore {
    * characters, because the trigram tokenizer cannot answer shorter ones.
    */
   queryProfiles(query: ProfileQuery = {}): ProfileQueryResult {
-    const limit = Math.max(1, Math.min(query.limit ?? 50, 500))
+    const limit = Math.max(1, Math.min(query.limit ?? 50, 2000))
     const clauses: string[] = []
     const params: SQLInputValue[] = []
 
