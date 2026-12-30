@@ -140,8 +140,16 @@ A product is rarely one endpoint. It is a line of work: read the rules, decide, 
 The entries that carry the same `product` name are **one chain**, and the seams between them
 decide the order.
 
-A chain is not stored. It is what the profiles look like when they are read together, so it cannot
-drift away from the facts:
+A chain has two forms:
+
+| Form | Where the order comes from |
+| --- | --- |
+| **Worked out** | The seams, and the order the business usually happens in — it writes, it reads, it deletes |
+| **Written down** | A person said which door comes first, and the chain keeps that order |
+
+A chain that was written down is stored: the chain holds the name, the title and the summary, and
+the chain steps hold the doors and the order they stand in. A chain nobody wrote down is what the
+profiles look like when they are read together, so it cannot drift away from the facts:
 
 ```text
   监控规则                                    模拟盘
@@ -149,6 +157,24 @@ drift away from the facts:
   GET  /api/monitor-rules      ──┐
                                  │  规则命中后下单
   POST /api/simulations        ──┘
+```
+
+Writing a chain down is what makes the order somebody's decision instead of the tool's guess:
+
+```bash
+business-graph chain create 监控规则 --title "监控规则" --summary "从规则到下单"
+business-graph chain add 监控规则 GET /api/monitor-rules --at 1
+business-graph chain move 监控规则 POST /api/simulations --to 2
+business-graph chain rm 监控规则 DELETE /api/monitor-rules
+business-graph chain set 监控规则 --title "监控与下单"
+business-graph chain delete 监控规则        # the doors stay; they leave the chain
+```
+
+Putting a door in by hand starts a chain, because a door is the start of a chain:
+
+```bash
+business-graph boundary new --kind job --identity nightly.run \
+  --file app/jobs/nightly.py --line 1 --chain 夜班管道
 ```
 
 The seam between two steps is one of two kinds:
@@ -306,6 +332,12 @@ business-graph boundary add --kind job --identity nightly.pipeline \
   --file backend/app/jobs/nightly.py --line 192 --chain 盘后管道
 business-graph chains                                   # the business chains of the project
 business-graph chain 监控规则                           # one chain: its steps, seams and gaps
+business-graph chain create 监控规则 --title "监控规则" # write the chain down: the order is yours
+business-graph chain add 监控规则 GET /api/monitor-rules --at 1   # put a door into it
+business-graph chain move 监控规则 POST /api/simulations --to 2   # move a door
+business-graph chain rm 监控规则 DELETE /api/monitor-rules         # take a door out
+business-graph chain set 监控规则 --summary "从规则到下单"          # name it, describe it
+business-graph chain delete 监控规则                    # drop the chain; the doors stay
 business-graph seams                                    # the pairs that look like one thing
 business-graph propose link 监控规则 模拟盘 --reason "规则命中后下单" \
   --via user_data/monitor_rules                    # ask to join two chains

@@ -33,6 +33,7 @@ import { renderGraphHtml } from './html.js'
 import { startChainServer } from './serve.js'
 import { KnowledgeStore } from './store.js'
 import { GraphService } from './service.js'
+import type { ChainCompositionResult } from './service.js'
 import type { ChainStep, EntryKind, ProposalStatus, RuleKind } from './protocol.js'
 import { ENTRY_KINDS, RULE_KINDS } from './protocol.js'
 import { CORE_VERSION } from './version.js'
@@ -152,6 +153,7 @@ interface Flags {
 const VALUE_FLAGS = new Set([
   'actor',
   'annotation',
+  'at',
   'candidates',
   'chain',
   'codegraph-bin',
@@ -191,6 +193,7 @@ const VALUE_FLAGS = new Set([
   'target',
   'term',
   'title',
+  'to',
   'to-method',
   'to-path',
 ])
@@ -1091,7 +1094,10 @@ async function commandServe(options: CliOptions, flags: Flags): Promise<number> 
  * Print one chain as an axis: the steps, and the seams between them.
  */
 function formatChain(chain: BusinessChain): string {
-  const lines = [`${chain.name}  (${chain.steps.length} steps, ${chain.seams.length} seams)`]
+  const written = chain.composed ? '，顺序已写定' : ''
+  const lines = [
+    `${chain.name}${chain.title ? `  ${chain.title}` : ''}  (${chain.steps.length} steps, ${chain.seams.length} seams${written})`,
+  ]
   if (chain.summary) lines.push(`  ${chain.summary}`)
   for (let index = 0; index < chain.steps.length; index += 1) {
     const step = chain.steps[index]
@@ -1164,8 +1170,40 @@ async function commandChains(options: CliOptions, flags: Flags): Promise<number>
   }
 }
 
-/** Read one chain. */
+/**
+ * Read one chain, or put one together.
+ *
+ * A chain is a name and an order of doors. Reading it shows the order the
+ * seams give; writing it down makes the order somebody's decision.
+ */
 async function commandChain(
+  options: CliOptions,
+  flags: Flags,
+  positional: string[],
+): Promise<number> {
+  const action = positional[0]
+  switch (action) {
+    case 'list':
+      return await commandChains(options, flags)
+    case 'create':
+      return await commandChainCreate(options, flags, positional.slice(1))
+    case 'add':
+      return await commandChainAdd(options, flags, positional.slice(1))
+    case 'rm':
+      return await commandChainRemove(options, flags, positional.slice(1))
+    case 'move':
+      return await commandChainMove(options, flags, positional.slice(1))
+    case 'set':
+      return await commandChainSet(options, flags, positional.slice(1))
+    case 'delete':
+      return await commandChainDelete(options, flags, positional.slice(1))
+    default:
+      return await commandChainShow(options, flags, positional)
+  }
+}
+
+/** Read one chain. */
+async function commandChainShow(
   options: CliOptions,
   flags: Flags,
   positional: string[],
@@ -1191,6 +1229,195 @@ async function commandChain(
     const lines = [formatChain(result.chain)]
     for (const warning of result.warnings) lines.push(`! ${warning}`)
     emit(context, options, lines.join('\n'), result)
+    return 0
+  } finally {
+    context.database.close()
+  }
+}
+
+/** The doors of a chain, as they stand after a change. */
+function formatComposition(result: ChainCompositionResult): string {
+  const lines: string[] = []
+  lines.push(`${result.name}${result.title ? `  ${result.title}` : ''}`)
+  if (result.summary) lines.push(result.summary)
+  if (result.steps.length === 0) {
+    lines.push('（这条链还没有门）')
+  } else {
+    for (const step of result.steps) {
+      lines.push(`${step.order}. ${step.method} ${step.path}${step.title ? `  ${step.title}` : ''}`)
+    }
+  }
+  if (result.unplaced.length > 0) {
+    lines.push(
+      `还没编排进去的门：${result.unplaced.map((entry) => `${entry.method} ${entry.path}`).join(', ')}`,
+    )
+  }
+  return lines.join('\n')
+}
+
+/** The name of the chain and the door a command works on. */
+function readChainTarget(
+  flags: Flags,
+  positional: string[],
+): { name: string; method: string; path: string } {
+  const method = flagString(flags, 'method') ?? positional[1]
+  const path = flagString(flags, 'path') ?? positional[2]
+  const name = (positional[0] ?? '').trim()
+  if (!name) throw new Error('usage: business-graph chain <name> <METHOD> <PATH>')
+  if (!method || !path) {
+    throw new Error('usage: business-graph chain <name> <METHOD> <PATH>')
+  }
+  return { name, method: method.toUpperCase(), path }
+}
+
+/** Write down a chain. */
+async function commandChainCreate(
+  options: CliOptions,
+  flags: Flags,
+  positional: string[],
+): Promise<number> {
+  const context = openContext(options, flags)
+  try {
+    const root = resolveRoot(context, options)
+    const service = new GraphService({
+      store: context.store,
+      codeGraph: context.codeGraph,
+      defaultProjectRoot: root,
+    })
+    const name = positional.join(' ').trim() || (flagString(flags, 'chain') ?? '')
+    if (!name) throw new Error('usage: business-graph chain create <name> [--title <text>]')
+    const result = await service.chainCreate(root, {
+      name,
+      title: flagString(flags, 'title'),
+      summary: flagString(flags, 'summary'),
+    })
+    emit(context, options, formatComposition(result), result)
+    return 0
+  } finally {
+    context.database.close()
+  }
+}
+
+/** Put a door into a chain. */
+async function commandChainAdd(
+  options: CliOptions,
+  flags: Flags,
+  positional: string[],
+): Promise<number> {
+  const context = openContext(options, flags)
+  try {
+    const root = resolveRoot(context, options)
+    const service = new GraphService({
+      store: context.store,
+      codeGraph: context.codeGraph,
+      defaultProjectRoot: root,
+    })
+    const target = readChainTarget(flags, positional)
+    const result = await service.chainAdd(root, {
+      ...target,
+      at: flagNumber(flags, 'at'),
+    })
+    emit(context, options, formatComposition(result), result)
+    return 0
+  } finally {
+    context.database.close()
+  }
+}
+
+/** Take a door out of a chain. */
+async function commandChainRemove(
+  options: CliOptions,
+  flags: Flags,
+  positional: string[],
+): Promise<number> {
+  const context = openContext(options, flags)
+  try {
+    const root = resolveRoot(context, options)
+    const service = new GraphService({
+      store: context.store,
+      codeGraph: context.codeGraph,
+      defaultProjectRoot: root,
+    })
+    const target = readChainTarget(flags, positional)
+    const result = await service.chainRemove(root, target)
+    emit(context, options, formatComposition(result), result)
+    return 0
+  } finally {
+    context.database.close()
+  }
+}
+
+/** Move a door to another place in its chain. */
+async function commandChainMove(
+  options: CliOptions,
+  flags: Flags,
+  positional: string[],
+): Promise<number> {
+  const context = openContext(options, flags)
+  try {
+    const root = resolveRoot(context, options)
+    const service = new GraphService({
+      store: context.store,
+      codeGraph: context.codeGraph,
+      defaultProjectRoot: root,
+    })
+    const target = readChainTarget(flags, positional)
+    const to = flagNumber(flags, 'to')
+    if (!to) throw new Error('usage: business-graph chain move <name> <METHOD> <PATH> --to <n>')
+    const result = await service.chainMove(root, { ...target, to })
+    emit(context, options, formatComposition(result), result)
+    return 0
+  } finally {
+    context.database.close()
+  }
+}
+
+/** Change what a chain is called, or what it is about. */
+async function commandChainSet(
+  options: CliOptions,
+  flags: Flags,
+  positional: string[],
+): Promise<number> {
+  const context = openContext(options, flags)
+  try {
+    const root = resolveRoot(context, options)
+    const service = new GraphService({
+      store: context.store,
+      codeGraph: context.codeGraph,
+      defaultProjectRoot: root,
+    })
+    const name = positional.join(' ').trim()
+    if (!name) throw new Error('usage: business-graph chain set <name> [--title <text>]')
+    const result = await service.chainSet(root, {
+      name,
+      title: flagString(flags, 'title'),
+      summary: flagString(flags, 'summary'),
+    })
+    emit(context, options, formatComposition(result), result)
+    return 0
+  } finally {
+    context.database.close()
+  }
+}
+
+/** Remove a chain; the doors it held stay. */
+async function commandChainDelete(
+  options: CliOptions,
+  flags: Flags,
+  positional: string[],
+): Promise<number> {
+  const context = openContext(options, flags)
+  try {
+    const root = resolveRoot(context, options)
+    const service = new GraphService({
+      store: context.store,
+      codeGraph: context.codeGraph,
+      defaultProjectRoot: root,
+    })
+    const name = positional.join(' ').trim()
+    if (!name) throw new Error('usage: business-graph chain delete <name>')
+    const result = await service.chainDelete(root, name)
+    emit(context, options, formatComposition(result), result)
     return 0
   } finally {
     context.database.close()
@@ -1717,6 +1944,16 @@ function printHelp(options: CliOptions): void {
       '  串业务链：',
       '  chains [--product <name>] [--live]   列出业务链：入口按业务名排成一条链',
       '  chain <name> [--live]                看一条链：每一步的代码、缝和空缺',
+      '  chain create <name> [--title <名字>] [--summary <说明>]',
+      '                                        把一条链写下来：顺序从此由你说了算',
+      '  chain add <name> <METHOD> <PATH> [--at <n>]',
+      '                                        把一个门放进链里',
+      '  chain rm <name> <METHOD> <PATH>      把一个门从链里拿出来',
+      '  chain move <name> <METHOD> <PATH> --to <n>',
+      '                                        把一个门挪到链里的另一个位置',
+      '  chain set <name> [--title <名字>] [--summary <说明>]',
+      '                                        给链起名字、写说明',
+      '  chain delete <name>                  删掉一条链（链上的门还在）',
       '  seams [--live]                       列出还没接上的入口对：它们可能是一件事的两半',
       '  propose link <链 A> <链 B>             申请把两条业务链连起来（等审批）',
       '           [--reason <为什么>] [--via <表|文件|topic>]',

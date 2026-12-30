@@ -155,8 +155,10 @@ function renderChain(chain: BusinessChain, others: BusinessChain[]): string {
   const seams = chain.seams.length
   lines.push('<article class="chain-lane">')
   lines.push(
-    `<header class="chain-head"><h2>${text(chain.name)}</h2>` +
-      `<span class="chain-meta">${steps} 步 · ${seams} 缝</span></header>`,
+    `<header class="chain-head"><h2>${text(chain.title || chain.name)}</h2>` +
+      `<span class="chain-meta">${steps} 步 · ${seams} 缝${
+        chain.composed ? ' · 顺序已写定' : ''
+      }</span></header>`,
   )
   if (chain.summary) lines.push(`<p class="chain-desc">${text(chain.summary)}</p>`)
   lines.push(renderConnect(chain, others))

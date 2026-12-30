@@ -7,6 +7,36 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-31
+
+A chain can be written down. Until now the order of the doors in a chain was
+worked out — from the seams, and from the order a business usually happens in.
+That was a guess wearing the clothes of a fact. Now a person (or an agent that
+read the code) can say which door comes first, and the chain keeps it.
+
+### Added
+
+- **`business-graph chain create|add|rm|move|set|delete`** — write a chain
+  down. The chain holds its name, its title and its summary; the chain steps
+  hold the doors and the order they stand in. `chain add` puts a door in,
+  `chain move` moves it, `chain rm` takes it out, `chain delete` drops the
+  chain and lets the doors leave it — the doors themselves stay in the graph.
+- **`GraphService.chainCreate`, `chainAdd`, `chainRemove`, `chainMove`,
+  `chainSet`, `chainDelete`** — the six new doors of the library.
+- **A door that is put in by hand starts a chain** — `boundary new --chain`
+  writes the chain down, because a door is the start of a chain.
+- **The chain shows what it is** — the title and the summary of a chain are
+  read back, and a chain whose order was written down says so.
+
+### Changed
+
+- **The database is at version 10** — the `api_chains` table holds the chains
+  that were written down, and `api_chain_steps` holds their doors and their
+  order. A chain nobody wrote down keeps the order the tool works out, so
+  nothing that was there before changes.
+- **`business-graph chain` grew a verb** — `chain list` reads every chain,
+  `chain <name>` reads one, and the other verbs write it down.
+
 ## [0.4.1] - 2026-12-31
 
 A rule and a door are two different things, so they no longer share a verb.

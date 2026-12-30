@@ -18,7 +18,7 @@ import { mkdirSync } from 'node:fs'
 import { dirname } from 'node:path'
 
 /** Current schema version. Bump this and append a migration below. */
-export const SCHEMA_VERSION = 9
+export const SCHEMA_VERSION = 10
 
 /** A single forward migration step. */
 export interface Migration {
@@ -252,6 +252,36 @@ export const MIGRATIONS: readonly Migration[] = [
       `ALTER TABLE api_profiles ADD COLUMN entry_kind TEXT NOT NULL DEFAULT 'http'`,
       `ALTER TABLE api_profiles ADD COLUMN entry_source TEXT NOT NULL DEFAULT 'codegraph'`,
       `ALTER TABLE api_profiles ADD COLUMN locked INTEGER NOT NULL DEFAULT 0`,
+    ],
+  },
+  {
+    version: 10,
+    name: 'chain-composition',
+    statements: [
+      // A business chain is a chain of doors, and somebody has to say which
+      // door comes first. Until now that order was worked out from the
+      // approved links and a guess; these two tables keep the order somebody
+      // wrote down, so it can be read, changed and taken apart again.
+      `CREATE TABLE IF NOT EXISTS api_chains (
+        id TEXT PRIMARY KEY,
+        project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+        name TEXT NOT NULL,
+        title TEXT NOT NULL DEFAULT '',
+        summary TEXT NOT NULL DEFAULT '',
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL,
+        UNIQUE(project_id, name)
+      )`,
+      `CREATE TABLE IF NOT EXISTS api_chain_steps (
+        id TEXT PRIMARY KEY,
+        chain_id TEXT NOT NULL REFERENCES api_chains(id) ON DELETE CASCADE,
+        entry_id TEXT NOT NULL REFERENCES api_profiles(id) ON DELETE CASCADE,
+        position INTEGER NOT NULL,
+        created_at INTEGER NOT NULL,
+        UNIQUE(chain_id, entry_id)
+      )`,
+      `CREATE INDEX IF NOT EXISTS idx_chain_steps_chain
+        ON api_chain_steps(chain_id, position)`,
     ],
   },
   {

@@ -325,6 +325,61 @@ export interface ProposalQuery {
   product?: string
 }
 
+/** A business chain that somebody wrote down. */
+export interface ChainRecord {
+  id: string
+  projectId: string
+  /** The name of the chain; the same name the doors carry. */
+  name: string
+  /** What the chain is called, in the language of the business. */
+  title: string
+  /** One or two sentences about the chain. */
+  summary: string
+  createdAt: number
+  updatedAt: number
+}
+
+/** One door of a chain, and where it stands. */
+export interface ChainStepRecord {
+  chainId: string
+  entryId: string
+  /** Where the door stands in the chain, counting from one. */
+  position: number
+}
+
+/** What to write into {@link KnowledgeStore.saveChain}. */
+export interface SaveChainInput {
+  projectId: string
+  /** The name of the chain. */
+  name: string
+  /** What the chain is called, in the language of the business. */
+  title?: string
+  /** One or two sentences about the chain. */
+  summary?: string
+}
+
+interface ChainRow {
+  id: string
+  project_id: string
+  name: string
+  title: string
+  summary: string
+  created_at: number
+  updated_at: number
+}
+
+function toChain(row: ChainRow): ChainRecord {
+  return {
+    id: row.id,
+    projectId: row.project_id,
+    name: row.name,
+    title: row.title ?? '',
+    summary: row.summary ?? '',
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  }
+}
+
 interface ProposalRow {
   id: string
   project_id: string
@@ -1230,6 +1285,106 @@ export class KnowledgeStore {
   deleteProposal(id: string): boolean {
     const info = this.db.prepare('DELETE FROM api_proposals WHERE id = ?').run(id)
     return info.changes > 0
+  }
+
+  /**
+   * Write down a business chain.
+   *
+   * The chain is a name, a title and an order of doors. Writing it down is
+   * what makes the order somebody's decision instead of the tool's guess.
+   */
+  saveChain(input: SaveChainInput): ChainRecord {
+    const name = input.name.trim()
+    if (!name) throw new Error('a chain needs a name')
+    const now = Date.now()
+    const existing = this.getChain(input.projectId, name)
+    const id = existing?.id ?? randomUUID()
+    const title = input.title ?? existing?.title ?? ''
+    const summary = input.summary ?? existing?.summary ?? ''
+    this.db
+      .prepare(
+        `INSERT INTO api_chains (id, project_id, name, title, summary, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(project_id, name) DO UPDATE SET
+           title = excluded.title,
+           summary = excluded.summary,
+           updated_at = excluded.updated_at`,
+      )
+      .run(id, input.projectId, name, title, summary, existing?.createdAt ?? now, now)
+    return {
+      id,
+      projectId: input.projectId,
+      name,
+      title,
+      summary,
+      createdAt: existing?.createdAt ?? now,
+      updatedAt: now,
+    }
+  }
+
+  /** One chain of a project by name. */
+  getChain(projectId: string, name: string): ChainRecord | undefined {
+    const row = this.db
+      .prepare('SELECT * FROM api_chains WHERE project_id = ? AND name = ?')
+      .get(projectId, name.trim()) as ChainRow | undefined
+    return row ? toChain(row) : undefined
+  }
+
+  /** Every chain of a project, by name. */
+  listChains(projectId: string): ChainRecord[] {
+    const rows = this.db
+      .prepare('SELECT * FROM api_chains WHERE project_id = ? ORDER BY name')
+      .all(projectId) as unknown as ChainRow[]
+    return rows.map(toChain)
+  }
+
+  /** Remove a chain; the doors it held stay. */
+  deleteChain(projectId: string, name: string): boolean {
+    const info = this.db
+      .prepare('DELETE FROM api_chains WHERE project_id = ? AND name = ?')
+      .run(projectId, name.trim())
+    return info.changes > 0
+  }
+
+  /** The doors of one chain, in the order somebody wrote down. */
+  listChainSteps(chainId: string): ChainStepRecord[] {
+    const rows = this.db
+      .prepare('SELECT chain_id, entry_id, position FROM api_chain_steps WHERE chain_id = ? ORDER BY position')
+      .all(chainId) as unknown as { chain_id: string; entry_id: string; position: number }[]
+    return rows.map((row) => ({
+      chainId: row.chain_id,
+      entryId: row.entry_id,
+      position: row.position,
+    }))
+  }
+
+  /** Put the doors of a chain in this order; the doors not named leave the chain. */
+  setChainSteps(chainId: string, entryIds: string[]): void {
+    const now = Date.now()
+    const insert = this.db.prepare(
+      `INSERT INTO api_chain_steps (id, chain_id, entry_id, position, created_at)
+       VALUES (?, ?, ?, ?, ?)`,
+    )
+    this.db.prepare('DELETE FROM api_chain_steps WHERE chain_id = ?').run(chainId)
+    entryIds.forEach((entryId, index) => {
+      insert.run(randomUUID(), chainId, entryId, index + 1, now)
+    })
+  }
+
+  /** Put one door into a chain, at the end unless a place is named. */
+  addChainStep(chainId: string, entryId: string, position?: number): void {
+    const steps = this.listChainSteps(chainId).filter((step) => step.entryId !== entryId)
+    const at = position ? Math.max(1, Math.min(position, steps.length + 1)) : steps.length + 1
+    steps.splice(at - 1, 0, { chainId, entryId, position: at })
+    this.setChainSteps(chainId, steps.map((step) => step.entryId))
+  }
+
+  /** Take one door out of a chain. */
+  removeChainStep(chainId: string, entryId: string): boolean {
+    const steps = this.listChainSteps(chainId).filter((step) => step.entryId !== entryId)
+    if (steps.length === this.listChainSteps(chainId).length) return false
+    this.setChainSteps(chainId, steps.map((step) => step.entryId))
+    return true
   }
 
   /** Store a value the graph has to remember between runs. */

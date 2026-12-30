@@ -144,8 +144,12 @@ export interface BusinessChain {
   projectId: string
   /** The product the chain belongs to. */
   name: string
+  /** What the chain is called, in the language of the business. */
+  title: string
   /** One sentence about the chain. */
   summary: string
+  /** Whether the order of the doors was written down by somebody. */
+  composed: boolean
   /** The steps, in the order the seams give. */
   steps: BusinessStep[]
   /** Every seam inside the chain, not only the ones between neighbours. */
@@ -485,6 +489,7 @@ export function assembleChain(
   group: EntryFacts[],
   relations: Relation[],
   allFacts?: Map<string, EntryFacts>,
+  written?: { order?: string[]; title?: string; summary?: string },
 ): BusinessChain {
   const keys = group.map((fact) => fact.key)
   const byKey = new Map(group.map((fact) => [fact.key, fact]))
@@ -502,7 +507,13 @@ export function assembleChain(
       // it is an order, not a relation to another chain.
       !(keys.includes(relation.from) && keys.includes(relation.to)),
   )
-  const order = orderEntries(keys, groupRelations, businessRank)
+  // The order somebody wrote down comes first; the doors they left out keep
+  // the order the seams give, so nothing is lost.
+  const writtenOrder = (written?.order ?? []).filter((key) => keys.includes(key))
+  const derived = orderEntries(keys, groupRelations, businessRank)
+  const order = writtenOrder.length > 0
+    ? [...writtenOrder, ...derived.filter((key) => !writtenOrder.includes(key))]
+    : derived
 
   const links: ChainLink[] = []
   for (const relation of linkRelations) {
@@ -633,17 +644,21 @@ export function assembleChain(
   const linkNote =
     otherChains.length > 0 ? ` 它和「${otherChains.join('」「')}」接在一起。` : ''
   const summary =
-    (steps.length === 1
-      ? `${product}：只有 ${names} 这一步，还没有和别的接口接上。`
-      : seams.length === 0
-        ? `${product}：${names}。这一步之间还没有找到缝。`
-        : `${product}：${names}。${seams.length} 处缝把它们接起来，其中 ${confirmed} 处已经确认。`) + linkNote
+    (steps.length === 0
+      ? `${product}：这条链还没有门。`
+      : steps.length === 1
+        ? `${product}：只有 ${names} 这一步，还没有和别的接口接上。`
+        : seams.length === 0
+          ? `${product}：${names}。这一步之间还没有找到缝。`
+          : `${product}：${names}。${seams.length} 处缝把它们接起来，其中 ${confirmed} 处已经确认。`) + linkNote
 
   return {
     id: chainId(projectId, product),
     projectId,
     name: product,
-    summary,
+    title: written?.title ?? '',
+    summary: written?.summary ?? summary,
+    composed: writtenOrder.length > 0,
     steps,
     seams,
     links,
@@ -656,7 +671,9 @@ export function assembleChain(
  * Build the chains of a project.
  *
  * Every entry with a product name belongs to a chain; an entry without one
- * belongs to none, and the caller says so.
+ * belongs to none, and the caller says so. A chain somebody wrote down
+ * keeps the doors and the order that were written down; a chain nobody
+ * touched yet is worked out from the seams.
  */
 export async function buildChains(
   input: ChainInput,
@@ -670,9 +687,49 @@ export async function buildChains(
   const relations = findRelations(facts, proposals)
   const groups = groupByProduct(facts)
   const everyKey = new Map(facts.map((fact) => [fact.key, fact]))
+  const byId = new Map(facts.map((fact) => [fact.entry.id, fact]))
+
+  // The chains that were written down, and the chains that only exist as a
+  // name on a door. Both are chains.
+  const names = new Set<string>([
+    ...groups.keys(),
+    ...input.store.listChains(input.projectId).map((chain) => chain.name),
+  ])
+
   const chains: BusinessChain[] = []
-  for (const [product, group] of groups) {
-    chains.push(assembleChain(input.projectId, product, group, relations, everyKey))
+  for (const product of names) {
+    const group = groups.get(product) ?? []
+    const written = input.store.getChain(input.projectId, product)
+    if (!written) {
+      chains.push(assembleChain(input.projectId, product, group, relations, everyKey))
+      continue
+    }
+    const steps = input.store.listChainSteps(written.id)
+    if (steps.length === 0) {
+      // The chain was named but nobody wrote its doors down yet: it keeps
+      // the doors that carry the name, in the order the seams give.
+      chains.push(
+        assembleChain(input.projectId, product, group, relations, everyKey, {
+          title: written.title,
+          summary: written.summary,
+        }),
+      )
+      continue
+    }
+    // The written order is the truth: the doors it names are the chain.
+    const members = steps
+      .map((step) => byId.get(step.entryId))
+      .filter((fact): fact is EntryFacts => fact !== undefined)
+    const order = steps
+      .map((step) => byId.get(step.entryId)?.key)
+      .filter((key): key is string => key !== undefined)
+    chains.push(
+      assembleChain(input.projectId, product, members, relations, everyKey, {
+        order,
+        title: written.title,
+        summary: written.summary,
+      }),
+    )
   }
   return chains
 }

@@ -268,6 +268,148 @@ describe('the doors of a repository', () => {
   })
 })
 
+describe('a chain a person writes down', () => {
+  /**
+   * A repository with two jobs in it, and a CodeGraph that knows nothing.
+   */
+  function repoWithTwoJobs(name) {
+    const repo = join(temporary, name)
+    mkdirSync(join(repo, 'app/jobs'), { recursive: true })
+    writeFileSync(
+      join(repo, 'app/jobs/nightly.py'),
+      ['def run():', '    return 1', ''].join('\n'),
+    )
+    writeFileSync(
+      join(repo, 'app/jobs/morning.py'),
+      ['def run():', '    return 2', ''].join('\n'),
+    )
+    const graph = join(temporary, `cg-${name}`)
+    writeFileSync(
+      graph,
+      [
+        '#!/bin/sh',
+        'case "$1" in',
+        '  status) echo \'{"initialized":true,"nodesByKind":{"route":0},"languages":["py"]}\' ;;',
+        '  callees) echo \'{"targets":[],"callees":[]}\' ;;',
+        '  *) echo \'{}\' ;;',
+        'esac',
+        '',
+      ].join('\n'),
+    )
+    chmodSync(graph, 0o755)
+    return { repo, graph }
+  }
+
+  it('writes a chain down and reads it back', async () => {
+    const { repo, graph } = repoWithTwoJobs('repo-chain-write')
+
+    const created = await cli([
+      'chain',
+      'create',
+      '夜班管道',
+      '--title',
+      '夜里的那一趟',
+      '--project',
+      repo,
+      '--codegraph-bin',
+      graph,
+    ])
+    assert.equal(created.code, 0, created.err)
+    assert.match(created.out, /夜班管道/)
+
+    const read = await cli(['chain', '夜班管道', '--project', repo, '--codegraph-bin', graph])
+    assert.equal(read.code, 0, read.err)
+    assert.match(read.out, /夜里的那一趟/)
+  })
+
+  it('starts a chain when a door is put in by hand', async () => {
+    const { repo, graph } = repoWithTwoJobs('repo-chain-door')
+
+    const added = await cli([
+      'boundary',
+      'new',
+      '--kind',
+      'job',
+      '--identity',
+      'nightly.run',
+      '--file',
+      'app/jobs/nightly.py',
+      '--line',
+      '1',
+      '--chain',
+      '夜班管道',
+      '--project',
+      repo,
+      '--codegraph-bin',
+      graph,
+    ])
+    assert.equal(added.code, 0, added.err)
+
+    const read = await cli(['chain', '夜班管道', '--project', repo, '--codegraph-bin', graph])
+    assert.match(read.out, /nightly\.run/)
+    // The order was written down: it is no longer worked out.
+    assert.match(read.out, /顺序已写定/)
+  })
+
+  it('moves a door and takes it out again', async () => {
+    const { repo, graph } = repoWithTwoJobs('repo-chain-move')
+    for (const [identity, file] of [
+      ['nightly.run', 'app/jobs/nightly.py'],
+      ['morning.run', 'app/jobs/morning.py'],
+    ]) {
+      const added = await cli([
+        'boundary',
+        'new',
+        '--kind',
+        'job',
+        '--identity',
+        identity,
+        '--file',
+        file,
+        '--line',
+        '1',
+        '--chain',
+        '夜班管道',
+        '--project',
+        repo,
+        '--codegraph-bin',
+        graph,
+      ])
+      assert.equal(added.code, 0, added.err)
+    }
+
+    const moved = await cli([
+      'chain',
+      'move',
+      '夜班管道',
+      'JOB',
+      'morning.run',
+      '--to',
+      '1',
+      '--project',
+      repo,
+      '--codegraph-bin',
+      graph,
+    ])
+    assert.equal(moved.code, 0, moved.err)
+    assert.match(moved.out, /1\. JOB morning\.run/)
+
+    const removed = await cli([
+      'chain',
+      'rm',
+      '夜班管道',
+      'JOB',
+      'morning.run',
+      '--project',
+      repo,
+      '--codegraph-bin',
+      graph,
+    ])
+    assert.equal(removed.code, 0, removed.err)
+    assert.doesNotMatch(removed.out, /morning\.run/)
+  })
+})
+
 describe('reading a whole project', () => {
   it('walks every entry of the index in one call', async () => {
     const fake = join(temporary, 'fake-codegraph')

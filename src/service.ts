@@ -227,6 +227,58 @@ export interface SeamResult {
   warnings: string[]
 }
 
+/** What to write down when a chain is put together. */
+export interface ChainCreateInput {
+  /** The name of the chain. */
+  name: string
+  /** What the chain is called, in the language of the business. */
+  title?: string
+  /** One or two sentences about the chain. */
+  summary?: string
+}
+
+/** One door that goes into a chain, or comes out of it. */
+export interface ChainStepInput {
+  /** The name of the chain. */
+  name: string
+  /** The door: an HTTP method and a path, or the name of another door. */
+  method: string
+  path: string
+  /** Where the door stands, counting from one. */
+  at?: number
+}
+
+/** One door that moves to another place in its chain. */
+export interface ChainMoveInput extends ChainStepInput {
+  /** Where the door stands now, counting from one. */
+  to: number
+}
+
+/** What to change about a chain. */
+export interface ChainSetInput {
+  /** The name of the chain. */
+  name: string
+  /** What the chain is called, in the language of the business. */
+  title?: string
+  /** One or two sentences about the chain. */
+  summary?: string
+}
+
+/** What a chain looks like after a change. */
+export interface ChainCompositionResult {
+  project: ProjectInfo
+  /** The name of the chain. */
+  name: string
+  /** What the chain is called, in the language of the business. */
+  title: string
+  /** One or two sentences about the chain. */
+  summary: string
+  /** The doors of the chain, in the order they stand. */
+  steps: { order: number; method: string; path: string; title: string }[]
+  /** Doors that carry this name but are not in the chain. */
+  unplaced: ChainEntry[]
+}
+
 /** What to ask for when two chains should be joined. */
 export interface ProposeLinkInput {
   /** The chain that comes first, by name. */
@@ -1091,7 +1143,40 @@ export class GraphService {
 
     const entry = this.store.getProfileByRoute(project.id, method, path)
     if (!entry) throw new Error(`the door ${method} ${path} did not stay in the graph`)
+    // A door added by hand to a chain starts that chain: the chain is written
+    // down, and the order it has is the order the person worked in.
+    const named = (input.chain ?? '').trim()
+    if (named) this.attachToChain(project.id, entry.id, named, true)
     return entry
+  }
+
+  /**
+   * Put a door into the chain that carries its name.
+   *
+   * A chain that was written down keeps the order it has, and the door joins
+   * at the end. A chain that only exists as a name takes the doors that
+   * already carry that name — in the order they stand — when it is started
+   * by hand.
+   */
+  private attachToChain(
+    projectId: string,
+    entryId: string,
+    chainName: string,
+    seed: boolean,
+  ): void {
+    const record = this.store.saveChain({ projectId, name: chainName })
+    const steps = this.store.listChainSteps(record.id)
+    if (steps.some((step) => step.entryId === entryId)) return
+    if (steps.length === 0) {
+      if (!seed) return
+      const others = this.store
+        .listProfiles(projectId)
+        .filter((entry) => (entry.product ?? '').trim() === chainName && entry.id !== entryId)
+        .map((entry) => entry.id)
+      this.store.setChainSteps(record.id, [...others, entryId])
+      return
+    }
+    this.store.addChainStep(record.id, entryId)
   }
 
   /**
@@ -1284,6 +1369,266 @@ export class GraphService {
       chains.find((entry) => entry.id.endsWith(`:${wanted}`)) ??
       null
     return { project, chain, warnings }
+  }
+
+  /**
+   * Write down a business chain.
+   *
+   * A chain is a name and an order of doors. Writing it down is what makes
+   * the order somebody's decision instead of the tool's guess; the doors the
+   * chain already had are kept.
+   */
+  async chainCreate(rootPath: string, input: ChainCreateInput): Promise<ChainCompositionResult> {
+    const root = resolve(rootPath)
+    const { project, chains } = await this.chainContext(root)
+    const name = input.name.trim()
+    if (!name) throw new Error('a chain needs a name')
+    const record = this.store.saveChain({
+      projectId: project.id,
+      name,
+      title: input.title,
+      summary: input.summary,
+    })
+    const known = chains.find((chain) => chain.name === name)
+    if (known && this.store.listChainSteps(record.id).length === 0) {
+      this.seedChain(project.id, record.id, known)
+    }
+    return this.chainComposition(project, name)
+  }
+
+  /**
+   * Put a door into a chain.
+   *
+   * The door keeps its place in the chain it was in; a chain that was only
+   * worked out before keeps what it had, so the new door lands in the right
+   * place instead of at the end of nothing.
+   */
+  async chainAdd(rootPath: string, input: ChainStepInput): Promise<ChainCompositionResult> {
+    const root = resolve(rootPath)
+    const { project, chains } = await this.chainContext(root)
+    const name = input.name.trim()
+    if (!name) throw new Error('a chain needs a name')
+    const entry = this.store.getProfileByRoute(
+      project.id,
+      input.method.trim().toUpperCase(),
+      input.path.trim(),
+    )
+    if (!entry) {
+      throw new Error(`${input.method} ${input.path} is not in the graph yet`)
+    }
+    const record = this.store.saveChain({ projectId: project.id, name })
+    const known = chains.find((chain) => chain.name === name)
+    if (known && this.store.listChainSteps(record.id).length === 0) {
+      this.seedChain(project.id, record.id, known)
+    }
+    this.store.addChainStep(record.id, entry.id, input.at)
+    this.relabel(project.id, entry, name)
+    return this.chainComposition(project, name)
+  }
+
+  /** Take a door out of a chain; the door itself stays. */
+  async chainRemove(rootPath: string, input: ChainStepInput): Promise<ChainCompositionResult> {
+    const root = resolve(rootPath)
+    const { project } = await this.chainContext(root)
+    const name = input.name.trim()
+    const record = this.store.getChain(project.id, name)
+    if (!record) throw new Error(`no chain named ${name}`)
+    const entry = this.store.getProfileByRoute(
+      project.id,
+      input.method.trim().toUpperCase(),
+      input.path.trim(),
+    )
+    if (!entry) throw new Error(`${input.method} ${input.path} is not in the graph yet`)
+    this.store.removeChainStep(record.id, entry.id)
+    // A door that was only in this chain has no home any more.
+    const elsewhere = this.store
+      .listChains(project.id)
+      .filter((chain) => chain.id !== record.id)
+      .some((chain) =>
+        this.store.listChainSteps(chain.id).some((step) => step.entryId === entry.id),
+      )
+    if (!elsewhere && (entry.product ?? '').trim() === name) {
+      this.relabel(project.id, entry, '')
+    }
+    return this.chainComposition(project, name)
+  }
+
+  /** Move a door to another place in its chain. */
+  async chainMove(rootPath: string, input: ChainMoveInput): Promise<ChainCompositionResult> {
+    const root = resolve(rootPath)
+    const { project } = await this.chainContext(root)
+    const name = input.name.trim()
+    const record = this.store.getChain(project.id, name)
+    if (!record) throw new Error(`no chain named ${name}`)
+    const entry = this.store.getProfileByRoute(
+      project.id,
+      input.method.trim().toUpperCase(),
+      input.path.trim(),
+    )
+    if (!entry) throw new Error(`${input.method} ${input.path} is not in the graph yet`)
+    this.store.addChainStep(record.id, entry.id, input.to)
+    return this.chainComposition(project, name)
+  }
+
+  /** Change what a chain is called, or what it is about. */
+  async chainSet(rootPath: string, input: ChainSetInput): Promise<ChainCompositionResult> {
+    const root = resolve(rootPath)
+    const { project } = await this.chainContext(root)
+    const name = input.name.trim()
+    // A chain that exists as a name on its doors can be named; one that does
+    // not exist at all is a mistake worth reporting.
+    const known = this.store.getChain(project.id, name)
+    if (!known) {
+      const doors = this.store
+        .listProfiles(project.id)
+        .filter((entry) => (entry.product ?? '').trim() === name)
+      if (doors.length === 0) throw new Error(`no chain named ${name}`)
+    }
+    this.store.saveChain({
+      projectId: project.id,
+      name,
+      title: input.title,
+      summary: input.summary,
+    })
+    return this.chainComposition(project, name)
+  }
+
+  /**
+   * Remove a chain.
+   *
+   * The doors it held leave the chain with it: a door that has no other
+   * chain has no home any more, and one that has another chain keeps it.
+   * The doors themselves stay in the graph.
+   */
+  async chainDelete(rootPath: string, name: string): Promise<ChainCompositionResult> {
+    const root = resolve(rootPath)
+    const { project } = await this.chainContext(root)
+    const wanted = name.trim()
+    const record = this.store.getChain(project.id, wanted)
+    if (!record) throw new Error(`no chain named ${wanted}`)
+    const doors = this.store
+      .listChainSteps(record.id)
+      .map((step) => this.store.listProfiles(project.id).find((entry) => entry.id === step.entryId))
+      .filter((entry): entry is ProductEntry => entry !== undefined)
+    for (const door of doors) {
+      this.store.removeChainStep(record.id, door.id)
+      const elsewhere = this.store
+        .listChains(project.id)
+        .filter((chain) => chain.id !== record.id)
+        .some((chain) =>
+          this.store.listChainSteps(chain.id).some((step) => step.entryId === door.id),
+        )
+      if (!elsewhere && (door.product ?? '').trim() === wanted) {
+        this.relabel(project.id, door, '')
+      }
+    }
+    this.store.deleteChain(project.id, wanted)
+    return this.chainComposition(project, wanted)
+  }
+
+  /** The chains of a project, read the same way the view reads them. */
+  private async chainContext(
+    root: string,
+  ): Promise<{ project: ProjectInfo; chains: BusinessChain[] }> {
+    // A chain is about a repository, not about an index: a repository that was
+    // never registered is registered now, and the code behind it may still be
+    // missing.
+    const project = await this.project(root)
+    const warnings: string[] = []
+    await this.ensureBoundaries(root, project, warnings)
+    const routes = await this.readRoutes(root, warnings)
+    const chains = await buildChains(
+      {
+        store: this.store,
+        codeGraph: this.codeGraph,
+        projectRoot: root,
+        projectId: project.id,
+        routes,
+      },
+      {},
+    )
+    return { project, chains }
+  }
+
+  /** Write the doors of a chain down, in the order the chain shows today. */
+  private seedChain(projectId: string, chainId: string, chain: BusinessChain): void {
+    const ids = chain.steps
+      .map((step) =>
+        this.store.getProfileByRoute(projectId, step.method, step.path)?.id,
+      )
+      .filter((id): id is string => typeof id === 'string')
+    this.store.setChainSteps(chainId, ids)
+  }
+
+  /** Give a door another home, keeping everything else about it. */
+  private relabel(projectId: string, entry: ProductEntry, product: string): void {
+    this.store.saveProfile(
+      {
+        projectId,
+        method: entry.method,
+        path: entry.path,
+        operationId: entry.operationId ?? undefined,
+        title: entry.title,
+        summary: entry.summary,
+        product,
+        tags: entry.tags,
+        status: entry.status,
+        rules: entry.rules,
+        chain: entry.chain,
+        candidates: entry.candidates,
+        dependencies: entry.dependencies,
+        dataContract: entry.dataContract,
+        coverage: entry.coverage,
+        sourceRefs: entry.sourceRefs,
+        entryKind: entry.entryKind,
+        entrySource: entry.entrySource,
+        entryFile: entry.entryFile ?? undefined,
+        entryLine: entry.entryLine ?? undefined,
+        entrySymbol: entry.entrySymbol ?? undefined,
+        locked: entry.locked,
+      },
+      { overwrite: true },
+    )
+  }
+
+  /** What a chain looks like after a change. */
+  private chainComposition(project: ProjectInfo, name: string): ChainCompositionResult {
+    const record = this.store.getChain(project.id, name)
+    const steps = record ? this.store.listChainSteps(record.id) : []
+    const entries = this.store.listProfiles(project.id)
+    const byId = new Map(entries.map((entry) => [entry.id, entry]))
+    const list = steps
+      .map((step, index) => {
+        const entry = byId.get(step.entryId)
+        if (!entry) return null
+        return {
+          order: index + 1,
+          method: entry.method,
+          path: entry.path,
+          title: entry.title,
+        }
+      })
+      .filter((step): step is { order: number; method: string; path: string; title: string } =>
+        step !== null,
+      )
+    const inChain = new Set(list.map((step) => `${step.method.toUpperCase()} ${step.path}`))
+    const unplaced = entries
+      .filter((entry) => (entry.product ?? '').trim() === name)
+      .filter((entry) => !inChain.has(`${entry.method.toUpperCase()} ${entry.path}`))
+      .map((entry) => ({
+        method: entry.method,
+        path: entry.path,
+        title: entry.title,
+        product: (entry.product ?? '').trim(),
+      }))
+    return {
+      project,
+      name,
+      title: record?.title ?? '',
+      summary: record?.summary ?? '',
+      steps: list,
+      unplaced,
+    }
   }
 
   /**
@@ -1533,6 +1878,20 @@ export class GraphService {
       { overwrite: true },
     )
 
+    // A chain whose doors were written down keeps them: the door that is
+    // named here joins the chain. A chain nobody wrote down yet keeps the
+    // doors that carry its name, and the order is worked out when the chain
+    // is written down for the first time.
+    const named = (input.chain ?? '').trim()
+    if (named) {
+      const record =
+        this.store.getChain(project.id, named) ??
+        this.store.saveChain({ projectId: project.id, name: named })
+      const steps = this.store.listChainSteps(record.id)
+      if (steps.length > 0 && !steps.some((step) => step.entryId === profile.id)) {
+        this.store.addChainStep(record.id, profile.id)
+      }
+    }
     return {
       profile,
       changed: {
