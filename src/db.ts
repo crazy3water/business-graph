@@ -18,7 +18,7 @@ import { mkdirSync } from 'node:fs'
 import { dirname } from 'node:path'
 
 /** Current schema version. Bump this and append a migration below. */
-export const SCHEMA_VERSION = 8
+export const SCHEMA_VERSION = 9
 
 /** A single forward migration step. */
 export interface Migration {
@@ -252,6 +252,17 @@ export const MIGRATIONS: readonly Migration[] = [
       `ALTER TABLE api_profiles ADD COLUMN entry_kind TEXT NOT NULL DEFAULT 'http'`,
       `ALTER TABLE api_profiles ADD COLUMN entry_source TEXT NOT NULL DEFAULT 'codegraph'`,
       `ALTER TABLE api_profiles ADD COLUMN locked INTEGER NOT NULL DEFAULT 0`,
+    ],
+  },
+  {
+    version: 9,
+    name: 'link-via',
+    statements: [
+      // What two boundaries stand on the way to each other: a table, a file,
+      // a queue topic. It cannot be worked out from the code — only a person
+      // or an agent that read it knows — so it is written down with the
+      // reason.
+      `ALTER TABLE api_proposals ADD COLUMN via TEXT NOT NULL DEFAULT ''`,
     ],
   },
   {

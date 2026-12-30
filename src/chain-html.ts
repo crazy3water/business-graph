@@ -108,8 +108,9 @@ function renderStep(chain: BusinessChain, index: number): string {
     if (seam) {
       const kind = SEAM_LABELS[seam.kind] ?? seam.kind
       const site = seam.site ? `<span class="seam-site">${text(seam.site.file)}:${seam.site.line}</span>` : ''
+      const via = seam.via ? `<span class="seam-via">via ${text(seam.via)}</span>` : ''
       lines.push(
-        `<div class="seam seam-${escapeHtml(seam.kind)}"><span class="seam-kind">${text(kind)}</span>${site}` +
+        `<div class="seam seam-${escapeHtml(seam.kind)}"><span class="seam-kind">${text(kind)}</span>${site}${via}` +
           `<span class="seam-status">${text(seam.status)}</span>` +
           `<p class="seam-detail">${text(seam.detail)}</p></div>`,
       )
@@ -237,6 +238,7 @@ function renderProposals(proposals: ChainLinkProposal[]): string {
           `<p class="prop-arrow"><b>${text(from)}</b> <code>${text(proposal.from.method)} ${text(proposal.from.path)}</code>` +
           ` <span class="prop-to">→</span> <b>${text(to)}</b> <code>${text(proposal.to.method)} ${text(proposal.to.path)}</code></p>` +
           (proposal.reason ? `<p class="prop-reason">${text(proposal.reason)}</p>` : '') +
+          (proposal.via ? `<p class="prop-via">via ${text(proposal.via)}</p>` : '') +
           (command ? `<p class="prop-action"><code>${text(command)}</code></p>` : '') +
           '</li>',
       )

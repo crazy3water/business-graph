@@ -7,6 +7,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.1] - 2026-12-31
+
+A rule and a door are two different things, so they no longer share a verb.
+A link now says what the two stand on.
+
+### Added
+
+- **`--via` on `propose link`** — the table, the file or the queue topic the
+  two doors stand on the way to each other. The tool never works it out:
+  only somebody who read the code knows it, so it is written down with the
+  reason, and the seam between the two says it.
+- **`business-graph boundary rm --method <M> --path <P>`** — takes a door out
+  again, with the rules that hang on it. A door that carries rules a person
+  wrote asks for `--yes` first.
+- **`GraphService.removeBoundary` and `GraphService.removeBoundaryPreview`** —
+  the two new doors of the library.
+
+### Changed
+
+- **The rules have their own verb** — `boundary rule add|list|rm` writes and
+  reads the rules, `boundary add` puts a door in by hand and `boundary rm`
+  takes one out. `boundary new` and `boundary list` still work as they were.
+- **The database is at version 9** — a `via` column on the link requests.
+
 ## [0.4.0] - 2026-12-31
 
 A boundary is the start of a chain. The tool now finds the doors the index

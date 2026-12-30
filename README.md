@@ -95,7 +95,16 @@ The rule says: in the files that look like this, the symbols that carry this ann
 boundaries of this kind. The tool reads the file; it writes it when you ask it to. The file lives in
 the repository, so it is reviewed, versioned and shipped with the code it describes.
 
-Two commands put the doors into the graph:
+The rules have their own verb, so that they are never confused with the doors they find:
+
+```bash
+business-graph boundary rule add --name rpc-classes --kind rpc \
+  --annotation @RPC --glob '**/rpc/**' --scope class --chain 订单
+business-graph boundary rule list      # what the repository says
+business-graph boundary rule rm rpc-classes
+```
+
+One command puts the doors the rules point at into the graph:
 
 ```bash
 business-graph boundary scan          # read the rules, find the doors, write them down
@@ -112,13 +121,18 @@ knows its doors in another way — somebody says "this is where the message come
 in by hand is not a lookup, it is **the beginning of a chain**:
 
 ```bash
-business-graph boundary new --kind job \
+business-graph boundary add --kind job \
   --identity nightly.pipeline --file backend/app/jobs/nightly.py --line 192 \
   --chain 盘后管道 --title 盘后同步管道
 ```
 
 The door gets its name, its place in a chain, and the call chain CodeGraph knows behind it. A later
-scan refreshes the code behind it but never renames it.
+scan refreshes the code behind it but never renames it. A door that was put in by hand can be
+taken out again — with the rules that hang on it:
+
+```bash
+business-graph boundary rm --method JOB --path nightly.pipeline
+```
 
 ## The business chain
 
@@ -163,7 +177,8 @@ The tool says where to look; it does not decide what the relation means.
 Joining two chains is a request that waits for a person:
 
 ```bash
-business-graph propose link 监控规则 模拟盘 --reason "规则命中后下单"
+business-graph propose link 监控规则 模拟盘 --reason "规则命中后下单" \
+  --via user_data/monitor_rules
 business-graph proposals                     # what waits for a decision
 business-graph approve <id>                  # one of them
 business-graph approve --all                 # all of them
@@ -282,16 +297,19 @@ business-graph review --method GET --path /api/alerts --items '[
 business-graph coverage                            # what nobody has explained yet
 business-graph describe --method GET --path /api/alerts \
   --chain 预警中心 --title 读取预警列表 --summary "把落盘的预警按时间倒序读出来"
-business-graph boundary list                        # the doors CodeGraph does not know
-business-graph boundary add --name rpc-classes --kind rpc \
+business-graph boundary rule list                   # the rules that say how a door looks
+business-graph boundary rule add --name rpc-classes --kind rpc \
   --annotation '@RPC' --glob '**/rpc/**' --scope class --chain 订单
+business-graph boundary rule rm rpc-classes        # take a rule away
 business-graph boundary scan                       # find the doors the rules point at
-business-graph boundary new --kind job --identity nightly.pipeline \
+business-graph boundary add --kind job --identity nightly.pipeline \
   --file backend/app/jobs/nightly.py --line 192 --chain 盘后管道
 business-graph chains                                   # the business chains of the project
 business-graph chain 监控规则                           # one chain: its steps, seams and gaps
 business-graph seams                                    # the pairs that look like one thing
-business-graph propose link 监控规则 模拟盘 --reason "规则命中后下单"   # ask to join two chains
+business-graph propose link 监控规则 模拟盘 --reason "规则命中后下单" \
+  --via user_data/monitor_rules                    # ask to join two chains
+business-graph boundary rm --method JOB --path nightly.pipeline   # take a door out
 business-graph proposals                                # the requests that wait for a decision
 business-graph approve --all                            # approve them, all at once
 business-graph reject <id>                              # refuse one

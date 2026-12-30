@@ -59,6 +59,13 @@ export interface Seam {
   kind: SeamKind
   /** One sentence: what joins the two steps. */
   detail: string
+  /**
+   * What the two stand on the way to each other: a table, a file, a topic.
+   *
+   * Only a person or an agent that read the code knows this, so it is
+   * written down with the link and never worked out.
+   */
+  via?: string
   /** Where the first step hands the data over. */
   site?: { file: string; line: number; symbol?: string }
   /** The chain on the other side, for a link seam. */
@@ -363,6 +370,7 @@ export function findRelations(
       detail:
         proposal.reason ||
         `「${proposal.from.product || fromFact.entry.product}」的 ${fromFact.entry.title || from} 把结果交给「${proposal.to.product || toFact.entry.product}」的 ${toFact.entry.title || to}`,
+      ...(proposal.via ? { via: proposal.via } : {}),
       toChain: proposal.to.product || (toFact.entry.product ?? '').trim(),
       fromChain: proposal.from.product || (fromFact.entry.product ?? '').trim(),
       proposalId: proposal.id,

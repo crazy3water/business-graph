@@ -239,6 +239,14 @@ export interface ProposeLinkInput {
   toEntry?: { method: string; path: string }
   /** One sentence: why the two chains should be joined. */
   reason?: string
+  /**
+   * What the two stand on the way to each other.
+   *
+   * A table, a file, a queue topic — the thing one boundary writes and the
+   * other one reads. Nobody works it out from the code: the person or the
+   * agent that read it writes it down.
+   */
+  via?: string
   /** Where the relation was seen, as `file:line`. */
   evidence?: string[]
   /** Who asks for it. */
@@ -1087,6 +1095,45 @@ export class GraphService {
   }
 
   /**
+   * What taking a door out would cost.
+   *
+   * A door that a person wrote rules for is worth a second look before it
+   * goes: the rules go with it. The preview says how many rules are on it,
+   * so the caller can ask first.
+   */
+  removeBoundaryPreview(
+    rootPath: string,
+    method: string,
+    path: string,
+  ): { entry: ProductEntry | null; rules: number } {
+    const root = resolve(rootPath)
+    const project = this.requireProject(root)
+    const entry = this.store.getProfileByRoute(project.id, method.toUpperCase(), path)
+    return { entry, rules: entry?.rules.length ?? 0 }
+  }
+
+  /**
+   * Take a door out of the graph.
+   *
+   * The door and the rules that hang on it go together — a rule without its
+   * door says nothing. Everything else stays: the chains, the relations and
+   * the decisions that were made about other doors.
+   */
+  removeBoundary(
+    rootPath: string,
+    method: string,
+    path: string,
+  ): { method: string; path: string; rules: number } {
+    const root = resolve(rootPath)
+    const project = this.requireProject(root)
+    const entry = this.store.getProfileByRoute(project.id, method.toUpperCase(), path)
+    if (!entry) throw new Error(`there is no door ${method.toUpperCase()} ${path} in this project`)
+    const rules = entry.rules.length
+    this.store.deleteProfile(entry.id)
+    return { method: entry.method, path: entry.path, rules }
+  }
+
+  /**
    * The call chain behind a door.
    *
    * CodeGraph knows the edges; the scanner only knows where the door is.
@@ -1328,6 +1375,7 @@ export class GraphService {
         product: toChain.name,
       },
       reason: input.reason ?? '',
+      via: input.via ?? '',
       evidence: input.evidence ?? [],
       actor: input.actor ?? 'user',
     })

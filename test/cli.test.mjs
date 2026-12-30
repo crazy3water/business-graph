@@ -132,6 +132,105 @@ describe('the doors of a repository', () => {
     assert.match(result.out, /chain: 夜班管道/)
   })
 
+  it('puts a door in by hand with the plain verb, too', async () => {
+    const repo = join(temporary, 'repo-door-plain')
+    mkdirSync(join(repo, 'app/jobs'), { recursive: true })
+    writeFileSync(
+      join(repo, 'app/jobs/nightly.py'),
+      ['def run():', '    return 1', ''].join('\n'),
+    )
+
+    const result = await cli([
+      'boundary',
+      'add',
+      '--kind',
+      'job',
+      '--identity',
+      'nightly.run',
+      '--file',
+      'app/jobs/nightly.py',
+      '--line',
+      '1',
+      '--project',
+      repo,
+      '--codegraph-bin',
+      fakeCodeGraph('cg-door-plain'),
+    ])
+    assert.equal(result.code, 0, result.err)
+    assert.match(result.out, /door added: JOB nightly\.run/)
+  })
+
+  it('takes a door out again', async () => {
+    const repo = join(temporary, 'repo-door-rm')
+    mkdirSync(join(repo, 'app/jobs'), { recursive: true })
+    writeFileSync(
+      join(repo, 'app/jobs/nightly.py'),
+      ['def run():', '    return 1', ''].join('\n'),
+    )
+
+    const added = await cli([
+      'boundary',
+      'add',
+      '--kind',
+      'job',
+      '--identity',
+      'nightly.run',
+      '--file',
+      'app/jobs/nightly.py',
+      '--line',
+      '1',
+      '--project',
+      repo,
+      '--codegraph-bin',
+      fakeCodeGraph('cg-door-rm'),
+    ])
+    assert.equal(added.code, 0, added.err)
+
+    const removed = await cli([
+      'boundary',
+      'rm',
+      '--method',
+      'JOB',
+      '--path',
+      'nightly.run',
+      '--project',
+      repo,
+      '--codegraph-bin',
+      fakeCodeGraph('cg-door-rm'),
+    ])
+    assert.equal(removed.code, 0, removed.err)
+    assert.match(removed.out, /door removed: JOB nightly\.run/)
+  })
+
+  it('writes the rules under their own verb', async () => {
+    const repo = join(temporary, 'repo-rule')
+    mkdirSync(repo, { recursive: true })
+
+    const added = await cli([
+      'boundary',
+      'rule',
+      'add',
+      '--name',
+      'rpc-classes',
+      '--kind',
+      'rpc',
+      '--annotation',
+      '@RPC',
+      '--project',
+      repo,
+    ])
+    assert.equal(added.code, 0, added.err)
+    assert.match(added.out, /rule saved/)
+
+    const listed = await cli(['boundary', 'rule', 'list', '--project', repo])
+    assert.equal(listed.code, 0, listed.err)
+    assert.match(listed.out, /rpc-classes/)
+
+    const removed = await cli(['boundary', 'rule', 'rm', 'rpc-classes', '--project', repo])
+    assert.equal(removed.code, 0, removed.err)
+    assert.match(removed.out, /rule removed: rpc-classes/)
+  })
+
   it('finds the doors the rules point at', async () => {
     const repo = join(temporary, 'repo-scan')
     mkdirSync(join(repo, 'app/rpc'), { recursive: true })

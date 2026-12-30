@@ -183,6 +183,7 @@ const VALUE_FLAGS = new Set([
   'reason',
   'rule-id',
   'scope',
+  'via',
   'statement',
   'status',
   'summary',
@@ -891,12 +892,12 @@ async function commandPropose(
 ): Promise<number> {
   const kind = positional[0] ?? 'link'
   if (kind !== 'link') {
-    throw new Error('usage: business-graph propose link <chain A> <chain B> [--reason <text>] [--evidence <file:line>] [--from-method <METHOD> --from-path <PATH>] [--to-method <METHOD> --to-path <PATH>]  (when both chains are the same, name both steps)')
+    throw new Error('usage: business-graph propose link <chain A> <chain B> [--reason <text>] [--via <table|file|topic>] [--evidence <file:line>] [--from-method <METHOD> --from-path <PATH>] [--to-method <METHOD> --to-path <PATH>]  (when both chains are the same, name both steps)')
   }
   const from = positional[1]
   const to = positional[2]
   if (!from || !to) {
-    throw new Error('usage: business-graph propose link <chain A> <chain B> [--reason <text>] [--evidence <file:line>] [--from-method <METHOD> --from-path <PATH>] [--to-method <METHOD> --to-path <PATH>]  (when both chains are the same, name both steps)')
+    throw new Error('usage: business-graph propose link <chain A> <chain B> [--reason <text>] [--via <table|file|topic>] [--evidence <file:line>] [--from-method <METHOD> --from-path <PATH>] [--to-method <METHOD> --to-path <PATH>]  (when both chains are the same, name both steps)')
   }
 
   const context = openContext(options, flags)
@@ -913,6 +914,7 @@ async function commandPropose(
       fromEntry: readEntryFlags(flags, 'from-method', 'from-path'),
       toEntry: readEntryFlags(flags, 'to-method', 'to-path'),
       reason: flagString(flags, 'reason'),
+      via: flagString(flags, 'via'),
       evidence: flagList(flags, 'evidence') ?? [],
       actor: flagString(flags, 'actor') ?? 'cli',
     })
@@ -923,6 +925,7 @@ async function commandPropose(
       `  from: ${proposal.from.method} ${proposal.from.path}`,
       `  to:   ${proposal.to.method} ${proposal.to.path}`,
       ...(proposal.reason ? [`  why:  ${proposal.reason}`] : []),
+      ...(proposal.via ? [`  via:  ${proposal.via}`] : []),
       `  approve it with: business-graph approve ${proposal.id}`,
       ...result.warnings.map((warning) => `! ${warning}`),
     ]
@@ -1278,6 +1281,10 @@ async function commandUninit(options: CliOptions, flags: Flags): Promise<number>
  *
  * The rules say how to recognise the doors CodeGraph does not know: an RPC
  * service, a queue consumer, a scheduled job.
+ *
+ * A rule and a door are two different things, so they do not share a verb:
+ * `boundary rule …` writes the rules, `boundary add` puts a door in by hand,
+ * `boundary rm` takes one out, `boundary scan` runs the rules.
  */
 async function commandBoundary(
   options: CliOptions,
@@ -1289,70 +1296,13 @@ async function commandBoundary(
   try {
     const root = resolveRoot(context, options)
 
+    if (action === 'rule') {
+      return await commandBoundaryRule(options, flags, context, positional.slice(1), root)
+    }
+
+    // The rules, under the old name. `boundary rule list` says it plainly.
     if (action === 'list') {
-      const rules = loadBoundaryRules(root)
-      const lines = rules.map(describeBoundaryRule)
-      emit(
-        context,
-        options,
-        lines.join('\n') || `no boundary rule in ${boundaryRulesPath(root)}`,
-        rules,
-      )
-      return 0
-    }
-
-    if (action === 'add') {
-      const name = flagString(flags, 'name')
-      const kind = flagString(flags, 'kind')
-      if (!name || !kind) {
-        throw new Error(
-          'usage: business-graph boundary add --name <name> --kind http|rpc|mq|job|other [--annotation <a> ...] [--glob <pattern>] [--symbol <pattern>] [--scope class|method] [--identity <template>] [--chain <name>] [--title <text>]',
-        )
-      }
-      const rules = loadBoundaryRules(root)
-      const rule: BoundaryRule = {
-        name,
-        kind: kind as BoundaryRule['kind'],
-      }
-      const annotations = flagList(flags, 'annotation') ?? []
-      const glob = flagString(flags, 'glob')
-      const symbol = flagString(flags, 'symbol')
-      if (annotations.length > 0 || glob || symbol) {
-        rule.match = {}
-        if (annotations.length > 0) rule.match.annotations = annotations
-        if (glob) rule.match.path = glob
-        if (symbol) rule.match.symbol = symbol
-      }
-      const scope = flagString(flags, 'scope')
-      if (scope === 'class' || scope === 'method') rule.scope = scope
-      const identity = flagString(flags, 'identity')
-      if (identity) rule.identity = identity
-      const chain = flagString(flags, 'chain')
-      if (chain) rule.chain = chain
-      const title = flagString(flags, 'title')
-      if (title) rule.title = title
-
-      const index = rules.findIndex((item) => item.name === name)
-      if (index >= 0) rules[index] = rule
-      else rules.push(rule)
-      const path = saveBoundaryRules(root, rules)
-      emit(context, options, `rule saved: ${describeBoundaryRule(rule)}  →  ${path}`, rule)
-      return 0
-    }
-
-    if (action === 'rm') {
-      const name = positional[1] ?? flagString(flags, 'name')
-      if (!name) {
-        throw new Error('usage: business-graph boundary rm <name>')
-      }
-      const rules = loadBoundaryRules(root)
-      const kept = rules.filter((rule) => rule.name !== name)
-      if (kept.length === rules.length) {
-        throw new Error(`no rule named "${name}" in ${boundaryRulesPath(root)}`)
-      }
-      const path = saveBoundaryRules(root, kept)
-      emit(context, options, `rule removed: ${name}  →  ${path}`, { name })
-      return 0
+      return await commandBoundaryRule(options, flags, context, ['list'], root)
     }
 
     if (action === 'scan') {
@@ -1379,12 +1329,13 @@ async function commandBoundary(
       return 0
     }
 
-    if (action === 'new') {
+    // Putting a door in by hand. Adding a door is how a chain begins.
+    if (action === 'add' || action === 'new') {
       const kind = flagString(flags, 'kind') as EntryKind | undefined
       const identity = flagString(flags, 'identity') ?? positional[1]
       if (!kind || !identity) {
         throw new Error(
-          'usage: business-graph boundary new --kind rpc|mq|job|other --identity <id> --file <path> [--line <n>] [--symbol <name>] [--chain <name>] [--title <text>] [--summary <text>]',
+          'usage: business-graph boundary add --kind rpc|mq|job|other --identity <id> --file <path> [--line <n>] [--symbol <name>] [--chain <name>] [--title <text>] [--summary <text>]',
         )
       }
       if (!ENTRY_KINDS.includes(kind) || kind === 'http') {
@@ -1416,10 +1367,133 @@ async function commandBoundary(
       return 0
     }
 
-    throw new Error('usage: business-graph boundary list|add|rm|scan|new')
+    // Taking a door out again.
+    if (action === 'rm') {
+      const method = flagString(flags, 'method')
+      const path = flagString(flags, 'path')
+      if (!method || !path) {
+        throw new Error(
+          'usage: business-graph boundary rm --method <METHOD> --path <PATH> [--yes]',
+        )
+      }
+      const service = new GraphService({
+        store: context.store,
+        codeGraph: context.codeGraph,
+        defaultProjectRoot: root,
+      })
+      const preview = service.removeBoundaryPreview(root, method, path)
+      if (!preview.entry) {
+        throw new Error(`there is no door ${method.toUpperCase()} ${path} in this project`)
+      }
+      if (preview.rules > 0 && !flagSwitch(flags, 'yes')) {
+        options.stderr(
+          [
+            `${preview.entry.method} ${preview.entry.path} carries ${preview.rules} rule(s) that a person wrote.`,
+            'run it again with --yes to remove the door and the rules with it.',
+          ].join('\n') + '\n',
+        )
+        return 1
+      }
+      const removed = service.removeBoundary(root, method, path)
+      emit(
+        context,
+        options,
+        `door removed: ${removed.method} ${removed.path}` +
+          (removed.rules > 0 ? `  ·  ${removed.rules} rule(s) went with it` : ''),
+        removed,
+      )
+      return 0
+    }
+
+    throw new Error('usage: business-graph boundary rule list|add|rm | boundary add|rm|scan')
   } finally {
     context.database.close()
   }
+}
+
+/**
+ * The rules that say how a door looks.
+ *
+ * A rule is a shape in the code: an annotation, a path, a symbol. It is
+ * written into `.business-graph/boundaries.yaml` of the repository, so it is
+ * reviewed and shipped with the code it describes.
+ */
+async function commandBoundaryRule(
+  options: CliOptions,
+  flags: Flags,
+  context: Context,
+  positional: string[],
+  root: string,
+): Promise<number> {
+  const action = positional[0] ?? 'list'
+
+  if (action === 'list') {
+    const rules = loadBoundaryRules(root)
+    const lines = rules.map(describeBoundaryRule)
+    emit(
+      context,
+      options,
+      lines.join('\n') || `no boundary rule in ${boundaryRulesPath(root)}`,
+      rules,
+    )
+    return 0
+  }
+
+  if (action === 'add') {
+    const name = flagString(flags, 'name')
+    const kind = flagString(flags, 'kind')
+    if (!name || !kind) {
+      throw new Error(
+        'usage: business-graph boundary rule add --name <name> --kind http|rpc|mq|job|other [--annotation <a> ...] [--glob <pattern>] [--symbol <pattern>] [--scope class|method] [--identity <template>] [--chain <name>] [--title <text>]',
+      )
+    }
+    const rules = loadBoundaryRules(root)
+    const rule: BoundaryRule = {
+      name,
+      kind: kind as BoundaryRule['kind'],
+    }
+    const annotations = flagList(flags, 'annotation') ?? []
+    const glob = flagString(flags, 'glob')
+    const symbol = flagString(flags, 'symbol')
+    if (annotations.length > 0 || glob || symbol) {
+      rule.match = {}
+      if (annotations.length > 0) rule.match.annotations = annotations
+      if (glob) rule.match.path = glob
+      if (symbol) rule.match.symbol = symbol
+    }
+    const scope = flagString(flags, 'scope')
+    if (scope === 'class' || scope === 'method') rule.scope = scope
+    const identity = flagString(flags, 'identity')
+    if (identity) rule.identity = identity
+    const chain = flagString(flags, 'chain')
+    if (chain) rule.chain = chain
+    const title = flagString(flags, 'title')
+    if (title) rule.title = title
+
+    const index = rules.findIndex((item) => item.name === name)
+    if (index >= 0) rules[index] = rule
+    else rules.push(rule)
+    const path = saveBoundaryRules(root, rules)
+    emit(context, options, `rule saved: ${describeBoundaryRule(rule)}  →  ${path}`, rule)
+    return 0
+  }
+
+  if (action === 'rm') {
+    const name = positional[1] ?? flagString(flags, 'name')
+    if (!name) {
+      throw new Error('usage: business-graph boundary rule rm <name>')
+    }
+    const rules = loadBoundaryRules(root)
+    const kept = rules.filter((rule) => rule.name !== name)
+    if (kept.length === rules.length) {
+      throw new Error(`no rule named "${name}" in ${boundaryRulesPath(root)}`)
+    }
+    const path = saveBoundaryRules(root, kept)
+    emit(context, options, `rule removed: ${name}  →  ${path}`, { name })
+    return 0
+  }
+
+  throw new Error('usage: business-graph boundary rule list|add|rm')
 }
 
 /**
@@ -1645,6 +1719,7 @@ function printHelp(options: CliOptions): void {
       '  chain <name> [--live]                看一条链：每一步的代码、缝和空缺',
       '  seams [--live]                       列出还没接上的入口对：它们可能是一件事的两半',
       '  propose link <链 A> <链 B>             申请把两条业务链连起来（等审批）',
+      '           [--reason <为什么>] [--via <表|文件|topic>]',
       '           [--from-method M --from-path P]',
       '           [--to-method M --to-path P]  同一条链的两步也要点名，才知道谁在前',
       '  proposals [--status <s>] [--chain <name>]  列出连接申请',
@@ -1652,15 +1727,21 @@ function printHelp(options: CliOptions): void {
       '  reject [<id> ...] [--all] [--chain <name>]   否决连接申请',
       '',
       '  补上 CodeGraph 不知道的门：',
-      '  boundary list                        列出边界规则（RPC / MQ / 定时任务）',
-      '  boundary add --name <n> --kind rpc|mq|job|http \\',
+      '  boundary rule list                   列出边界规则（RPC / MQ / 定时任务）',
+      '  boundary rule add --name <n> --kind rpc|mq|job|http \\',
       '           [--annotation <a> ...] [--glob <pattern>] [--symbol <pattern>] \\',
       '           [--scope class|method] [--identity <模板>] [--chain <链名>]',
       '           [--title <名字>]',
-      '                                        写一条规则：这个形状的代码就是一个入口',
-      '  boundary rm <name>                   删掉一条规则',
+      '                                        写一条规则：这个形状的代码就是一个门',
+      '  boundary rule rm <name>              删掉一条规则',
       '  boundary scan [--dry-run] [--depth <n>]',
       '                                        按规则找门：把找到的入口写进图里',
+      '  boundary add --kind rpc|mq|job|other --identity <id> --file <path>',
+      '           [--line <n>] [--symbol <name>] [--chain <链名>] [--title <名字>]',
+      '           [--summary <说明>]',
+      '                                        手工加一个门：加一个门就是开一条链',
+      '  boundary rm --method <M> --path <P> [--yes]',
+      '                                        拿掉一个门（带着它身上的规则一起）',
       '',
       '  输出：',
       '  serve [--port <n>]                    起一个本地页面，链上可点「连接」提交申请',

@@ -307,6 +307,8 @@ export interface SaveProposalInput {
   to: ProposalEntry
   /** One sentence: why the two chains should be joined. */
   reason?: string
+  /** What the two stand on the way to each other: a table, a file, a topic. */
+  via?: string
   /** Where the relation was seen, as `file:line`. */
   evidence?: string[]
   /** Who wrote the proposal. */
@@ -334,6 +336,7 @@ interface ProposalRow {
   to_path: string
   to_product: string
   reason: string
+  via: string
   evidence: string
   status: string
   actor: string
@@ -356,6 +359,7 @@ function toProposal(row: ProposalRow): ChainLinkProposal {
       product: row.to_product,
     },
     reason: row.reason,
+    via: row.via ?? '',
     evidence: parseJson<string[]>(row.evidence, []),
     status: (row.status as ProposalStatus) ?? 'pending',
     createdAt: new Date(row.created_at).toISOString(),
@@ -1129,14 +1133,15 @@ export class KnowledgeStore {
       .prepare(
         `INSERT INTO api_proposals (
            id, project_id, kind, from_method, from_path, from_product,
-           to_method, to_path, to_product, reason, evidence, status, actor,
+           to_method, to_path, to_product, reason, via, evidence, status, actor,
            created_at, decided_at
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(project_id, from_method, from_path, to_method, to_path)
          DO UPDATE SET
            from_product = excluded.from_product,
            to_product = excluded.to_product,
            reason = excluded.reason,
+           via = excluded.via,
            evidence = excluded.evidence,
            status = excluded.status,
            actor = excluded.actor,
@@ -1153,6 +1158,7 @@ export class KnowledgeStore {
         toPath,
         (input.to?.product ?? '').trim(),
         input.reason ?? '',
+        input.via ?? '',
         JSON.stringify(input.evidence ?? []),
         status,
         input.actor ?? '',

@@ -152,6 +152,28 @@ describe('asking for two chains to be joined', () => {
     }
   })
 
+  it('keeps what the two stand on: the table, the file, the topic', async () => {
+    const { store, project, service, close } = freshStore()
+    try {
+      twoChains(store, project)
+      const { proposal } = await service.proposeLink(ROOT, {
+        from: '规则',
+        to: '下单',
+        reason: '规则命中后下单',
+        via: 'user_data/monitor_rules',
+      })
+      assert.equal(proposal.via, 'user_data/monitor_rules')
+
+      // The seam between the two says what they stand on.
+      const decision = await service.decideProposals(ROOT, [proposal.id], 'approved')
+      assert.equal(decision.decided.length, 1)
+      const listed = await service.proposals(ROOT, { status: 'all' })
+      assert.equal(listed.proposals[0].via, 'user_data/monitor_rules')
+    } finally {
+      close()
+    }
+  })
+
   it('keeps the first decision: a decided request is not decided twice', async () => {
     const { store, project, service, close } = freshStore()
     try {

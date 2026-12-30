@@ -346,6 +346,15 @@ export interface ChainLinkProposal {
   to: ProposalEntry
   /** One sentence: why the two chains should be joined. */
   reason: string
+  /**
+   * What the two stand on the way to each other.
+   *
+   * A table, a file, a queue topic — the thing one boundary writes and the
+   * other one reads. The tool never works it out: only a person or an agent
+   * that read the code knows it, so it is written down here, with the
+   * reason.
+   */
+  via: string
   /** Where the relation was seen, as `file:line`. */
   evidence: string[]
   /** Where the proposal stands. */
