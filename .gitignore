@@ -11,3 +11,6 @@ lib/
 # The lockfile would pin this machine's tree, whose packages are symlinks
 # into a shared store.
 package-lock.json
+
+# Local release artifacts (tgz/zip built by npm pack).
+dist/

@@ -29,6 +29,7 @@
   "files": [
     "bin",
     "lib",
+    "scripts/prepare.mjs",
     "README.md",
     "CHANGELOG.md",
     "ROADMAP.md",
@@ -38,7 +39,7 @@
     "build": "tsc -p tsconfig.build.json",
     "typecheck": "tsc -p tsconfig.json",
     "test": "node --test test/*.test.mjs",
-    "prepare": "npm run build",
+    "prepare": "node scripts/prepare.mjs",
     "prepack": "npm run build"
   },
   "keywords": [
