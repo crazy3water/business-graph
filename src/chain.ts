@@ -219,6 +219,15 @@ export interface ChainOptions {
   depth?: number
   /** Do not walk the call chains: the seams that need code stay unknown. */
   skipCode?: boolean
+  /**
+   * Read the code again instead of using the chain that was recorded.
+   *
+   * The recorded chain is the same code, read at the moment the entry was
+   * analysed. Walking the code again for every entry of a large project
+   * costs minutes; the recorded chain costs nothing. The code is read again
+   * when a person asks for it.
+   */
+  live?: boolean
 }
 
 /** What is known about one entry. */
@@ -278,33 +287,40 @@ export async function collectFacts(
     const key = entryKey(entry)
     let route: CodeGraphRoute | null = null
     let nodes: ChainNode[] = []
-    if (!options.skipCode && input.routes && input.routes.length > 0) {
-      const resolution = resolveRoute(input.routes, entry.method, entry.path)
-      route = resolution?.route ?? null
-      if (route) {
-        try {
-          nodes = await buildCallChain(input.codeGraph, input.projectRoot, route, {
-            maxDepth: options.depth ?? 3,
-          })
-        } catch {
-          // A repository that cannot be read yields an empty chain, not a failure.
-          nodes = []
-        }
+    if (input.routes && input.routes.length > 0) {
+      route = resolveRoute(input.routes, entry.method, entry.path)?.route ?? null
+    }
+    const recorded = entry.chain ?? []
+    // The chain that was recorded when the entry was analysed is the same code,
+    // read at that moment. Reading the code again for every entry of a large
+    // project costs minutes, so the recorded chain is used unless the
+    // customer asks for the live one or the entry was never analysed.
+    if (!options.skipCode && (options.live || recorded.length === 0) && route) {
+      try {
+        nodes = await buildCallChain(input.codeGraph, input.projectRoot, route, {
+          maxDepth: options.depth ?? 3,
+        })
+      } catch {
+        // A repository that cannot be read yields an empty chain, not a failure.
+        nodes = []
       }
     }
+    const steps = nodes.length > 0 ? chainToSteps(nodes) : recorded
+    const handlers = nodes.length > 0
+      ? nodes.filter((node) => node.depth === 1)
+      : recorded.filter((step) => step.depth === 1).length > 0
+        ? recorded.filter((step) => step.depth === 1)
+        : recorded.slice(0, 1)
     facts.push({
       entry,
       key,
       route,
       nodes,
-      // The live chain when the repository can be read, the one that was
-      // recorded when it was analysed otherwise: the raw material of a step
-      // is what the code says, not what the tool can read right now.
-      steps: nodes.length > 0 ? chainToSteps(nodes) : entry.chain,
-      handlerKeys: new Set(
-        nodes.filter((node) => node.depth === 1).map((node) => `${node.file}#${node.symbol}`),
-      ),
-      nodeKeys: new Set(nodes.map((node) => `${node.file}#${node.symbol}`)),
+      // The raw material of a step is what the code says, not what the tool
+      // can read right now.
+      steps,
+      handlerKeys: new Set(handlers.map((node) => `${node.file}#${node.symbol}`)),
+      nodeKeys: new Set(steps.map((node) => `${node.file}#${node.symbol}`)),
     })
   }
   return facts

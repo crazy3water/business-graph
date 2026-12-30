@@ -89,6 +89,14 @@ export interface ChainOptions {
 export interface CandidateOptions {
   maxPerFile?: number
   maxTotal?: number
+  /**
+   * A cache for the file contents.
+   *
+   * A project has far fewer files than it has entries, and every entry reads
+   * the files of its own chain. A run over the whole project would read the
+   * same file once per entry that touches it; the cache reads it once.
+   */
+  cache?: Map<string, string>
 }
 
 /* ------------------------------------------------------------------ */
@@ -323,6 +331,7 @@ export function chainToSteps(chain: ChainNode[]): ChainStep[] {
     file: node.file,
     line: node.line,
     role: node.role,
+    depth: node.depth,
     language: node.language,
   }))
 }
@@ -462,7 +471,12 @@ export function collectDecisionCandidates(
     if (candidates.length >= maxTotal) break
     if (!shouldScanFile(file)) continue
 
-    const content = readTextFile(resolve(projectRoot, file))
+    const path = resolve(projectRoot, file)
+    let content = options.cache?.get(path)
+    if (content === undefined) {
+      content = readTextFile(path) ?? ''
+      options.cache?.set(path, content)
+    }
     if (!content) continue
 
     const lines = content.split(/\r?\n/)

@@ -11,6 +11,7 @@ import { resolve } from 'node:path'
 import { buildCallChain, chainToSteps, collectDecisionCandidates, resolveRoute } from './analysis.js'
 import type { DecisionCandidate } from './analysis.js'
 import { CodeGraph } from './codegraph.js'
+import type { CodeGraphStatus } from './codegraph.js'
 import { exportGraph, exportPaths } from './export.js'
 import { buildGraph } from './graph.js'
 import { openDatabase } from './db.js'
@@ -29,6 +30,7 @@ import type {
   BindingMode,
   BindingSourceKind,
   BindingTarget,
+  ChainStep,
   ProposalStatus,
   RuleKind,
 } from './protocol.js'
@@ -333,9 +335,12 @@ async function commandInit(options: CliOptions, flags: Flags): Promise<number> {
         `note: ${root} has no CodeGraph index. Run \`codegraph init ${root}\` — the tool reads the index, it does not build one.\n`,
       )
     }
+    const many = (project.routeCount ?? 0) > 20
     options.stderr(
       `next: the graph holds what has been written down, and nothing has been written down yet.\n` +
-        `      business-graph analyze GET /api/alerts --project ${root}   # read one entry into the graph\n` +
+        (many
+          ? `      business-graph analyze --all --project ${root}   # read every entry into the graph\n`
+          : `      business-graph analyze GET /api/alerts --project ${root}   # read one entry into the graph\n`) +
         `      business-graph export --project ${root} --out ./graph      # then draw it\n`,
     )
     return 0
@@ -392,12 +397,18 @@ async function commandAnalyze(
   try {
     const method = (positional[0] ?? '').toUpperCase()
     const path = positional[1] ?? ''
-    if (!method || !path) throw new Error('usage: business-graph analyze <METHOD> <PATH>')
+    if (!flagSwitch(flags, 'all') && (!method || !path)) {
+      throw new Error('usage: business-graph analyze <METHOD> <PATH> | business-graph analyze --all')
+    }
 
     const root = resolveRoot(context, options)
     const status = await context.codeGraph.status(root)
     if (!status.initialized) {
       throw new Error(`${root} has no CodeGraph index. Run \`codegraph init ${root}\` first.`)
+    }
+
+    if (flagSwitch(flags, 'all')) {
+      return await analyzeEveryEntry(context, options, flags, root, status)
     }
 
     const routes = await context.codeGraph.routes(root)
@@ -421,29 +432,18 @@ async function commandAnalyze(
 
     // The entry is recorded even when nothing was known about it before: the
     // chain is the first thing a change has to travel through.
-    const existing = context.store.getProfileByRoute(project.id, method, resolution.route.path)
-    const saved = context.store.saveProfile({
-      projectId: project.id,
-      method,
-      path: resolution.route.path,
-      title: flagString(flags, 'title') ?? existing?.title ?? '',
-      summary: flagString(flags, 'summary') ?? existing?.summary ?? '',
-      product: flagString(flags, 'product') ?? existing?.product ?? '',
-      tags: existing?.tags ?? [],
-      status: existing?.status ?? 'draft',
-      rules: existing?.rules ?? [],
-      chain,
-      candidates,
-      dependencies: existing?.dependencies ?? [],
-      dataContract: existing?.dataContract ?? {},
-      coverage: existing?.coverage,
-      sourceRefs: existing?.sourceRefs ?? [],
+    saveAnalyzedEntry(context, project.id, method, resolution.route.path, chain, candidates, {
+      title: flagString(flags, 'title'),
+      summary: flagString(flags, 'summary'),
+      product: flagString(flags, 'product'),
     })
+    const entry = context.store.getProfileByRoute(project.id, method, resolution.route.path)
+    if (!entry) throw new Error(`the entry ${method} ${resolution.route.path} was not recorded`)
 
     const payload = {
       entry: {
-        method: saved.method,
-        path: saved.path,
+        method: entry.method,
+        path: entry.path,
         file: resolution.route.file,
         line: resolution.route.line,
         match: resolution.match,
@@ -477,6 +477,126 @@ async function commandAnalyze(
   } finally {
     context.database.close()
   }
+}
+
+/**
+ * Record what the analysis found for one entry.
+ *
+ * The same call serves the single entry and the whole project: the title,
+ * the business name and the rules a person has written stay as they are. A
+ * new analysis adds the chain and the branches; it never throws away what
+ * was decided.
+ */
+function saveAnalyzedEntry(
+  context: Context,
+  projectId: string,
+  method: string,
+  path: string,
+  chain: ChainStep[],
+  candidates: DecisionCandidate[],
+  naming: { title?: string; summary?: string; product?: string },
+): void {
+  const existing = context.store.getProfileByRoute(projectId, method, path)
+  context.store.saveProfile({
+    projectId,
+    method,
+    path,
+    title: naming.title ?? existing?.title ?? '',
+    summary: naming.summary ?? existing?.summary ?? '',
+    product: naming.product ?? existing?.product ?? '',
+    tags: existing?.tags ?? [],
+    status: existing?.status ?? 'draft',
+    rules: existing?.rules ?? [],
+    chain,
+    candidates,
+    dependencies: existing?.dependencies ?? [],
+    dataContract: existing?.dataContract ?? {},
+    coverage: existing?.coverage,
+    sourceRefs: existing?.sourceRefs ?? [],
+  })
+}
+
+/**
+ * Read every entry of the project into the graph.
+ *
+ * A large project has hundreds of entries, and a customer should not have to
+ * name them one by one to get a graph. This walks the index once, records
+ * the call chain and the branches of every entry, and prints its progress as
+ * it goes — a run over a big repository takes minutes, not seconds.
+ */
+async function analyzeEveryEntry(
+  context: Context,
+  options: CliOptions,
+  flags: Flags,
+  root: string,
+  status: CodeGraphStatus,
+): Promise<number> {
+  const routes = await context.codeGraph.routes(root)
+  const method = flagString(flags, 'method')?.toUpperCase()
+  const contains = flagString(flags, 'contains')
+  const depth = flagNumber(flags, 'depth') ?? 3
+  const maxCandidates = flagNumber(flags, 'candidates') ?? 60
+  const limit = flagNumber(flags, 'limit') ?? routes.length
+  const withPages = flagSwitch(flags, 'with-pages')
+
+  const wanted = routes.filter((route) => {
+    if (method && route.method.toUpperCase() !== method) return false
+    if (contains && !route.path.includes(contains)) return false
+    // A page route has no method: it is a screen in the front end, not an
+    // entry of the product. The graph is about entries, so it stays out
+    // unless the customer asks for it.
+    if (!withPages && !route.method?.trim()) return false
+    return true
+  })
+  const selected = wanted.slice(0, limit)
+  if (selected.length === 0) {
+    options.stderr('no route matched. Look at the index with `business-graph catalog`.\n')
+    return 1
+  }
+
+  const project = context.store.upsertProject({
+    rootPath: root,
+    routeCount: status.routeCount ?? routes.length,
+    framework: status.languages?.join('/') ?? '',
+  })
+
+  // The files are read once, not once per entry.
+  const cache = new Map<string, string>()
+  const done: { method: string; path: string; steps: number; decisions: number }[] = []
+  const failures: string[] = []
+
+  for (let index = 0; index < selected.length; index += 1) {
+    const route = selected[index]
+    const label = `${route.method} ${route.path}`
+    try {
+      const chainNodes = await buildCallChain(context.codeGraph, root, route, { maxDepth: depth })
+      const chain = chainToSteps(chainNodes)
+      const files = [...new Set([route.file, ...chain.map((step) => step.file)])]
+      const candidates = collectDecisionCandidates(root, files, { maxTotal: maxCandidates, cache })
+      saveAnalyzedEntry(context, project.id, route.method, route.path, chain, candidates, {})
+      done.push({ method: route.method, path: route.path, steps: chain.length, decisions: candidates.length })
+      options.stderr(
+        `[${index + 1}/${selected.length}] ${label} — ${chain.length} 步调用链, ${candidates.length} 个决策点\n`,
+      )
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error)
+      failures.push(`${label}: ${message}`)
+      options.stderr(`[${index + 1}/${selected.length}] ${label} — 失败: ${message}\n`)
+    }
+  }
+
+  const pages = routes.length - routes.filter((route) => route.method?.trim()).length
+  const payload = { analysed: done.length, failed: failures.length, entries: done }
+  const lines = [
+    `analysed ${done.length} of ${selected.length} entries in ${project.name}`,
+    `failed: ${failures.length}`,
+    pages > 0 && !withPages ? `skipped ${pages} page routes (no HTTP method; --with-pages to include them)` : '',
+    ...failures.slice(0, 10).map((failure) => `  ${failure}`),
+    '',
+    '下一步：business-graph review 把决策点写成规则；business-graph export 出图',
+  ]
+  emit(context, options, lines.join('\n'), payload)
+  return 0
 }
 
 async function commandResolve(
@@ -1028,8 +1148,12 @@ async function commandServe(options: CliOptions, flags: Flags): Promise<number> 
 
   const renderPage = async (): Promise<string> => {
     const { graph } = buildGraph(context.store, { projectRoot: root })
-    const listed = await service.chains(root, {})
-    const seams = await service.seams(root, {})
+    const chainOptions = {
+      depth: flagNumber(flags, 'depth'),
+      live: flagSwitch(flags, 'live'),
+    }
+    const listed = await service.chains(root, chainOptions)
+    const seams = await service.seams(root, chainOptions)
     const proposals = await service.proposals(root, { status: 'all' })
     const chains: ChainView = {
       chains: listed.chains,
@@ -1131,7 +1255,10 @@ async function commandChains(options: CliOptions, flags: Flags): Promise<number>
       codeGraph: context.codeGraph,
       defaultProjectRoot: root,
     })
-    const result = await service.chains(root, { depth: flagNumber(flags, 'depth') })
+    const result = await service.chains(root, {
+      depth: flagNumber(flags, 'depth'),
+      live: flagSwitch(flags, 'live'),
+    })
     const wanted = flagString(flags, 'product')
     const chains = wanted
       ? result.chains.filter((chain) => chain.name.includes(wanted))
@@ -1166,7 +1293,10 @@ async function commandChain(
     })
     const name = positional.join(' ').trim()
     if (!name) throw new Error('usage: business-graph chain <chain name or id>')
-    const result = await service.chain(root, name, { depth: flagNumber(flags, 'depth') })
+    const result = await service.chain(root, name, {
+      depth: flagNumber(flags, 'depth'),
+      live: flagSwitch(flags, 'live'),
+    })
     if (!result.chain) {
       options.stderr(`no chain named ${name}\n`)
       return 1
@@ -1190,7 +1320,10 @@ async function commandSeams(options: CliOptions, flags: Flags): Promise<number> 
       codeGraph: context.codeGraph,
       defaultProjectRoot: root,
     })
-    const result = await service.seams(root, { depth: flagNumber(flags, 'depth') })
+    const result = await service.seams(root, {
+      depth: flagNumber(flags, 'depth'),
+      live: flagSwitch(flags, 'live'),
+    })
     const lines = result.candidates.map((candidate) =>
       [
         `[${candidate.kind}] ${candidate.from.method} ${candidate.from.path}  ↔  ${candidate.to.method} ${candidate.to.path}`,
@@ -1294,7 +1427,12 @@ async function commandExport(
   const context = openContext(options, flags)
   try {
     const outDir = resolve(flagString(flags, 'out') ?? positional[0] ?? 'business-graph-export')
-    const { graph, warnings } = buildGraph(context.store, { projectRoot: context.project })
+    const { graph, warnings } = buildGraph(context.store, {
+      projectRoot: context.project,
+      // A large project has more entries than a page can hold; the limit
+      // keeps the export to what a person can look at.
+      limit: flagNumber(flags, 'limit'),
+    })
 
     // The chain axis of the page: the chains of the project and the pairs
     // that are not joined yet. A project without a CodeGraph index still
@@ -1308,8 +1446,12 @@ async function commandExport(
         codeGraph: context.codeGraph,
         defaultProjectRoot: root,
       })
-      const listed = await service.chains(root, {})
-      const seams = await service.seams(root, {})
+      const chainOptions = {
+        depth: flagNumber(flags, 'depth'),
+        live: flagSwitch(flags, 'live'),
+      }
+      const listed = await service.chains(root, chainOptions)
+      const seams = await service.seams(root, chainOptions)
       const proposals = await service.proposals(root, { status: 'all' })
       chains = {
         chains: listed.chains,
@@ -1367,6 +1509,10 @@ function printHelp(options: CliOptions): void {
       '  init [--project <path>]              登记仓库，读取 CodeGraph 索引',
       '  catalog [--method M] [--contains s]  列出仓库里的入口',
       '  analyze <METHOD> <PATH>              分析一个入口：调用链 + 决策点',
+      '  analyze --all [--method M] [--contains s] [--limit n]',
+      '                                       扫完项目里所有入口（大项目要跑几分钟）',
+      '         [--with-pages]               连前端的页面路由一起算',
+      '         [--candidates n]            每个入口最多记多少个决策点（默认 24）',
       '  resolve <term>                       这个词指的是产品的哪一块',
       '  paths <term>                         改动这个词会碰到什么',
       '  confirm --method M --path P \\',
@@ -1384,16 +1530,17 @@ function printHelp(options: CliOptions): void {
       '       [--target <file:line[:symbol]> ...] [--evidence <text>]',
       '                                       记录一处「由数据决定」的装配关系',
       '  bindings                             列出运行时绑定',
-      '  chains [--product <name>]            列出业务链：接口按业务名排成一条链',
-      '  chain <name>                         看一条链：每一步的代码、缝和空缺',
-      '  seams                                列出还没接上的接口对：它们可能是一件事的两半',
+      '  chains [--product <name>] [--live]  列出业务链：接口按业务名排成一条链',
+      '  chain <name> [--live]                看一条链：每一步的代码、缝和空缺',
+      '  seams [--live]                       列出还没接上的接口对：它们可能是一件事的两半',
       '  propose link <链 A> <链 B>             申请把两条业务链连起来（等审批）',
       '  proposals [--status <s>] [--chain <name>]  列出连接申请',
       '  approve [<id> ...] [--all] [--chain <name>]  通过连接申请',
       '  reject [<id> ...] [--all] [--chain <name>]   否决连接申请',
       '  serve [--port <n>]                    起一个本地页面，链上可点「连接」提交申请',
       '  list                                 列出已知入口',
-      '  export [--out <dir>] [--term <term>] 导出 index.html / graph.json / paths.md',
+      '  export [--out <dir>] [--term <term>] [--limit n] [--live]',
+      '                                       导出 index.html / graph.json / paths.md',
       '',
       '全局选项：',
       '  --home <dir>        数据目录（默认 ~/.business-graph，或 $BUSINESS_GRAPH_HOME）',
@@ -1401,6 +1548,7 @@ function printHelp(options: CliOptions): void {
       '  --json              以 JSON 输出',
       '  --codegraph-bin <p> CodeGraph 可执行文件（默认 $CODEGRAPH_BIN，或 PATH 上的 codegraph）',
       '  --codegraph-timeout <ms> 单次 CodeGraph 调用上限（默认 60000，或 $CODEGRAPH_TIMEOUT_MS）',
+      '  --live               重新读一遍代码，而不是用分析时记下的调用链',
       '',
       `规则类型：${RULE_KINDS.join(' / ')}`,
       '',

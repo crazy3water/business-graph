@@ -153,7 +153,7 @@ body { margin: 0; font: 13px/1.55 var(--font); background: var(--bg); color: var
 .node .ring { fill: none; stroke: var(--accent); stroke-width: 2; opacity: 0; }
 .node.selected .ring { opacity: 1; }
 .node.selected .dot { stroke-width: 2.4; }
-.node .label { font-size: 11px; fill: var(--text-dim); opacity: 0; pointer-events: none; paint-order: stroke; stroke: var(--bg); stroke-width: 3px; stroke-linejoin: round; }
+.node .label { font-size: var(--label-size, 11px); fill: var(--text-dim); opacity: 0; pointer-events: none; paint-order: stroke; stroke: var(--bg); stroke-width: 3px; stroke-linejoin: round; }
 .node.show-label .label { opacity: 1; }
 .node.selected .label { fill: var(--text); font-weight: 600; }
 .node.dim { opacity: .22; }
@@ -301,9 +301,17 @@ const SCRIPT = String.raw`
   /* These are named on purpose: the customer should be able to read the
      entries and the rules without zooming in first. */
   const ALWAYS_LABEL = { entry: true, rule: true, capability: true }
+  /* Above this many business nodes the names would lie on top of each
+     other. Below it, the business level is what the reader came for. */
+  const ALWAYS_LABEL_LIMIT = 40
   /* Symbols are the call-chain steps. They are the most numerous node kind
      and the least telling, so they stay out of the way until asked for. */
   const DEFAULT_OFF = { symbol: true }
+  /* A large project has thousands of branches, and drawing them all turns the
+     page into a grey fog nobody can read. Above this size the page opens at
+     the business level — the entries and the rules — and the code level is
+     one click away. */
+  const BIG_GRAPH = 800
   function byId(id) { return document.getElementById(id) }
   function str(value) { return value === null || value === undefined ? '' : String(value) }
   function el(tag, cls, text) {
@@ -411,6 +419,10 @@ const SCRIPT = String.raw`
     }
   }
   const state = { selected: null, hovered: null, scale: 1, tx: 0, ty: 0 }
+  /* How many nodes were on the page the last time it was laid out. */
+  let visibleCount = -1
+  /* How many of them carry a business name. */
+  let namedCount = 0
   const canvas = byId('canvas'), gRoot = byId('viewport'), gEdges = byId('edge-layer'), gNodes = byId('node-layer')
   const drawer = byId('drawer'), drawerBody = byId('drawer-body'), drawerTitle = byId('drawer-title')
   const searchInput = byId('search-input'), listEl = byId('node-list'), listEmpty = byId('list-empty')
@@ -425,26 +437,39 @@ const SCRIPT = String.raw`
     const base = EDGE_CN[edge.kind] || edge.kind || '关系'
     return edge.label ? base + ' · ' + edge.label : base
   }
-  function buildSvg() {
-    gEdges.textContent = ''; gNodes.textContent = ''
+  function edgeElement(edge) {
+    const line = svgEl('line', { class: 'edge' })
+    const title = svgEl('title', {})
+    title.textContent = edge.kind + (edge.label ? ' · ' + edge.label : ''); line.appendChild(title)
+    return line
+  }
+  function nodeElement(node) {
+    const group = svgEl('g', { class: 'node ' + kindClass(node) + (node.status === 'confirmed' ? ' st-confirmed' : '') })
+    group.setAttribute('data-id', node.id)
+    const tip = svgEl('title', {})
+    tip.textContent = node.label + ' · ' + kindNameOf(node)
+    const size = KIND_SIZE[node.kindKey] || KIND_SIZE.other
+    const label = svgEl('text', { class: 'label', x: size.dot + 6, y: 4 })
+    label.textContent = node.label
+    group.appendChild(tip); group.appendChild(svgEl('circle', { class: 'ring', r: size.ring }))
+    group.appendChild(svgEl('circle', { class: 'dot', r: size.dot })); group.appendChild(label)
+    return group
+  }
+  /* Only what is on the page is built. A large project holds tens of
+     thousands of nodes; drawing the ones the reader cannot see makes the
+     page slow for nothing. The layout still knows where every node is, so
+     a kind that is turned on appears where it belongs. */
+  function syncSvg() {
     for (let i = 0; i < edges.length; i++) {
       const edge = edges[i]
-      const line = svgEl('line', { class: 'edge' })
-      const title = svgEl('title', {})
-      title.textContent = edge.kind + (edge.label ? ' · ' + edge.label : ''); line.appendChild(title); edge.el = line; gEdges.appendChild(line)
+      const want = edge.from.visible === true && edge.to.visible === true
+      if (want && !edge.el) { edge.el = edgeElement(edge); gEdges.appendChild(edge.el) }
+      else if (!want && edge.el) { edge.el.remove(); edge.el = null }
     }
     for (let j = 0; j < nodes.length; j++) {
       const node = nodes[j]
-      const group = svgEl('g', { class: 'node ' + kindClass(node) + (node.status === 'confirmed' ? ' st-confirmed' : '') })
-      group.setAttribute('data-id', node.id)
-      const tip = svgEl('title', {})
-      tip.textContent = node.label + ' · ' + kindNameOf(node)
-      const size = KIND_SIZE[node.kindKey] || KIND_SIZE.other
-      const label = svgEl('text', { class: 'label', x: size.dot + 6, y: 4 })
-      label.textContent = node.label
-      group.appendChild(tip); group.appendChild(svgEl('circle', { class: 'ring', r: size.ring }))
-      group.appendChild(svgEl('circle', { class: 'dot', r: size.dot })); group.appendChild(label)
-      node.el = group; gNodes.appendChild(group)
+      if (node.visible && !node.el) { node.el = nodeElement(node); gNodes.appendChild(node.el) }
+      else if (!node.visible && node.el) { node.el.remove(); node.el = null }
     }
   }
   function applyPositions() {
@@ -461,10 +486,15 @@ const SCRIPT = String.raw`
   }
   function applyTransform() {
     gRoot.setAttribute('transform', 'translate(' + state.tx.toFixed(1) + ',' + state.ty.toFixed(1) + ') scale(' + state.scale.toFixed(3) + ')')
+    /* The names are written on the canvas, so they shrink with the picture.
+       Counter-scaling keeps them readable at every zoom: a name that cannot
+       be read is the same as no name at all. */
+    gRoot.style.setProperty('--label-size', (11 / Math.max(state.scale, 0.05)).toFixed(2) + 'px')
+    const always = namedCount <= ALWAYS_LABEL_LIMIT
     for (let i = 0; i < nodes.length; i++) {
       const node = nodes[i]
       if (!node.el) continue
-      const show = node === state.selected || node === state.hovered || state.scale >= LABEL_SCALE || ALWAYS_LABEL[node.kindKey] === true; node.el.classList.toggle('show-label', show)
+      const show = node === state.selected || node === state.hovered || state.scale >= LABEL_SCALE || (always && ALWAYS_LABEL[node.kindKey] === true); node.el.classList.toggle('show-label', show)
     }
   }
   function buildList() {
@@ -503,7 +533,9 @@ const SCRIPT = String.raw`
     }
     order.sort(function (a, b) { return KIND_ORDER.indexOf(a) - KIND_ORDER.indexOf(b) })
     for (let j = 0; j < order.length; j++) {
-      const key = order[j]; const on = DEFAULT_OFF[key] !== true; kindToggles[key] = on
+      const key = order[j]
+      const off = DEFAULT_OFF[key] === true || (key === 'decision' && nodes.length > BIG_GRAPH)
+      const on = !off; kindToggles[key] = on
       filterBox.appendChild(makeToggle(kindName(key), counts[key], 'kind-' + key, function () {
         kindToggles[key] = !kindToggles[key]; applyFilters()
       }, on))
@@ -517,18 +549,34 @@ const SCRIPT = String.raw`
     const haystack = (node.label + ' ' + node.id + ' ' + node.file + ' ' + node.detail).toLowerCase()
     return haystack.indexOf(query) !== -1
   }
+  /* The layout belongs to what is on the page. Laying out the hidden nodes
+     as well would push the entries the reader sees into the corners of a
+     canvas that belongs to nodes nobody asked for. */
+  function layoutVisible() {
+    const list = [], ids = new Set()
+    for (let i = 0; i < nodes.length; i++) {
+      if (nodes[i].visible) { list.push(nodes[i]); ids.add(nodes[i]) }
+    }
+    const links = []
+    for (let j = 0; j < edges.length; j++) {
+      if (ids.has(edges[j].from) && ids.has(edges[j].to)) links.push(edges[j])
+    }
+    computeLayout(list, links)
+  }
   function applyFilters() {
     for (let i = 0; i < nodes.length; i++) {
       const node = nodes[i]; const visible = kindToggles[node.kindKey] !== false && (!confirmedOnly || node.status === 'confirmed') && matchesQuery(node); node.visible = visible
-      if (node.el) node.el.classList.toggle('hidden', !visible)
       if (node.listEl) node.listEl.hidden = !visible
     }
-    for (let j = 0; j < edges.length; j++) {
-      const edge = edges[j]
-      if (edge.el) edge.el.classList.toggle('hidden', !(edge.from.visible && edge.to.visible))
+    let shown = 0, named = 0
+    for (let k = 0; k < nodes.length; k++) {
+      if (!nodes[k].visible) continue
+      shown++
+      if (ALWAYS_LABEL[nodes[k].kindKey] === true) named++
     }
-    let shown = 0
-    for (let k = 0; k < nodes.length; k++) if (nodes[k].visible) shown++
+    namedCount = named
+    if (shown !== visibleCount) { visibleCount = shown; layoutVisible(); fitView() }
+    syncSvg(); applyPositions(); applyTransform()
     if (listEmpty) listEmpty.hidden = shown !== 0 || nodes.length === 0
     if (statsEl) statsEl.textContent = '显示 ' + shown + ' / ' + nodes.length + ' 个节点 · ' + edges.length + ' 条关系'
     if (countEl) countEl.textContent = '（' + nodes.length + '）'
@@ -605,8 +653,11 @@ const SCRIPT = String.raw`
     if (!nodes.length || !canvas) return
     let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity
     for (let i = 0; i < nodes.length; i++) {
-      const node = nodes[i]; minX = Math.min(minX, node.x); minY = Math.min(minY, node.y); maxX = Math.max(maxX, node.x); maxY = Math.max(maxY, node.y)
+      const node = nodes[i]
+      if (!node.visible) continue
+      minX = Math.min(minX, node.x); minY = Math.min(minY, node.y); maxX = Math.max(maxX, node.x); maxY = Math.max(maxY, node.y)
     }
+    if (minX === Infinity) return
     const rect = canvas.getBoundingClientRect(); const width = Math.max(maxX - minX, 120), height = Math.max(maxY - minY, 120)
     const scale = Math.max(0.25, Math.min(1.6, Math.min((rect.width - 90) / width, (rect.height - 90) / height))); state.scale = scale; state.tx = rect.width / 2 - ((minX + maxX) / 2) * scale
     state.ty = rect.height / 2 - ((minY + maxY) / 2) * scale; applyTransform()
@@ -734,7 +785,7 @@ const SCRIPT = String.raw`
       if (statsEl) statsEl.textContent = '0 个节点 · 0 条关系'
       return
     }
-    computeLayout(nodes, edges); buildSvg(); buildList(); buildFilters(); applyPositions(); applyFilters(); fitView()
+    buildList(); buildFilters(); applyFilters()
     if (canvas) {
       canvas.addEventListener('pointerdown', onPointerDown); canvas.addEventListener('pointermove', onPointerMove); canvas.addEventListener('pointerup', onPointerUp)
       canvas.addEventListener('pointercancel', onPointerUp)

@@ -65,6 +65,8 @@ export interface BusinessRule {
 
 /** One hop of the call chain behind an API entry. */
 export interface ChainStep {
+  /** How far the step is from the route: 1 is the handler of the entry. */
+  depth?: number
   /** Symbol name as CodeGraph knows it. */
   symbol: string
   /** Repository-relative path. */
