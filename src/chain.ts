@@ -442,7 +442,11 @@ export function findRelations(
  * loop between two steps — the rest keeps the order of the paths, and the
  * chain says so instead of pretending the order was known.
  */
-export function orderEntries(keys: string[], relations: Relation[]): string[] {
+export function orderEntries(
+  keys: string[],
+  relations: Relation[],
+  rank?: (key: string) => string,
+): string[] {
   const outgoing = new Map<string, string[]>()
   const indegree = new Map<string, number>()
   for (const key of keys) {
@@ -455,7 +459,9 @@ export function orderEntries(keys: string[], relations: Relation[]): string[] {
     indegree.set(relation.to, (indegree.get(relation.to) ?? 0) + 1)
   }
 
-  const ready = keys.filter((key) => (indegree.get(key) ?? 0) === 0).sort()
+  const byRank = (left: string, right: string): number =>
+    (rank?.(left) ?? left).localeCompare(rank?.(right) ?? right)
+  const ready = keys.filter((key) => (indegree.get(key) ?? 0) === 0).sort(byRank)
   const order: string[] = []
   while (ready.length > 0) {
     const key = ready.shift()!
@@ -465,12 +471,30 @@ export function orderEntries(keys: string[], relations: Relation[]): string[] {
       indegree.set(next, degree)
       if (degree === 0) {
         ready.push(next)
-        ready.sort()
+        ready.sort(byRank)
       }
     }
   }
   for (const key of keys) if (!order.includes(key)) order.push(key)
   return order
+}
+
+/**
+ * The order a business usually happens in: it writes, then it reads, then it
+ * changes, and it deletes last.
+ *
+ * When the seams do not decide the order of a chain, the steps are left in the
+ * order of their paths, and a chain of thirty endpoints reads like an index
+ * rather than like a piece of business. This is the reading that gives the
+ * order a meaning while the seams are still missing.
+ */
+const METHOD_ORDER: Record<string, number> = { POST: 0, GET: 1, PUT: 2, PATCH: 2, DELETE: 3 }
+
+/** The rank of one entry of a chain, when no seam decides where it goes. */
+export function businessRank(key: string): string {
+  const method = key.split(' ')[0]?.toUpperCase() ?? ''
+  const order = METHOD_ORDER[method] ?? 1
+  return `${order}:${key}`
 }
 
 /** The chain a product name gets. */
@@ -529,7 +553,7 @@ export function assembleChain(
       relation.seam.kind === 'link' &&
       (keys.includes(relation.from) || keys.includes(relation.to)),
   )
-  const order = orderEntries(keys, groupRelations)
+  const order = orderEntries(keys, groupRelations, businessRank)
 
   const links: ChainLink[] = []
   for (const relation of linkRelations) {
@@ -850,7 +874,6 @@ export async function buildSeamCandidates(
     for (let j = i + 1; j < facts.length; j += 1) {
       const left = facts[i]
       const right = facts[j]
-      if (inSameChain(left, right)) continue
       const leftFiles = new Map(left.steps.map((step) => [step.file, step.line]))
       const shared = right.steps
         .filter((step) => leftFiles.has(step.file))
@@ -858,11 +881,24 @@ export async function buildSeamCandidates(
         .filter((step) => !isInfrastructure(step.file))
         .map((step) => ({ file: step.file, line: leftFiles.get(step.file) ?? step.line }))
       if (shared.length === 0) continue
+      // A pair that is already joined has its seam; saying again that the two
+      // stand next to each other in the code adds nothing.
+      const joined = relations.some(
+        (relation) =>
+          (relation.from === left.key && relation.to === right.key) ||
+          (relation.from === right.key && relation.to === left.key),
+      )
+      if (joined) continue
+      const same = inSameChain(left, right)
       push({
         id: `file:${left.key}|${right.key}|${shared[0].file}`,
-        kind: 'code',
-        reason: `两个接口都动到了 ${shared[0].file}：${left.entry.title || left.key} 和 ${right.entry.title || right.key}。代码上它们离得很近。`,
-        action: '它们可能是同一件事的两半：给同一个 product，或者说明为什么不是一条链。',
+        kind: same ? 'missing' : 'code',
+        reason: same
+          ? `「${left.entry.title || left.key}」和「${right.entry.title || right.key}」都在「${(left.entry.product ?? '').trim()}」这条链上，又都动到了 ${shared[0].file}，却没有人记下它们之间是什么关系。`
+          : `两个接口都动到了 ${shared[0].file}：${left.entry.title || left.key} 和 ${right.entry.title || right.key}。代码上它们离得很近。`,
+        action: same
+          ? '它们是同一条链里的两步：读一遍代码，记成 bind，说清谁写、谁读。'
+          : '它们可能是同一件事的两半：给同一个 product，或者说明为什么不是一条链。',
         from: refOf(left),
         to: refOf(right),
         site: { file: shared[0].file, line: shared[0].line },
@@ -871,35 +907,6 @@ export async function buildSeamCandidates(
           from: (left.entry.product ?? '').trim(),
           to: (right.entry.product ?? '').trim(),
         },
-      })
-    }
-  }
-
-  // Two steps of one chain with nothing between them.
-  for (const chain of groupsOf(facts)) {
-    const [product, group] = chain
-    const relations2 = relations.filter(
-      (relation) => group.some((fact) => fact.key === relation.from) && group.some((fact) => fact.key === relation.to),
-    )
-    const order = orderEntries(group.map((fact) => fact.key), relations2)
-    for (let i = 1; i < order.length; i += 1) {
-      const previous = byKey.get(order[i - 1])!
-      const next = byKey.get(order[i])!
-      const joined = relations2.some(
-        (relation) =>
-          (relation.from === previous.key && relation.to === next.key) ||
-          (relation.from === next.key && relation.to === previous.key),
-      )
-      if (joined) continue
-      push({
-        id: `missing:${previous.key}|${next.key}`,
-        kind: 'missing',
-        reason: `「${previous.entry.title || previous.key}」和「${next.entry.title || next.key}」都在「${product}」这条链上，中间却找不到缝。`,
-        action: '读一遍这两个接口之间的代码：是一个调用另一个，还是一个写一个读同一份数据？记成 bind。',
-        from: refOf(previous),
-        to: refOf(next),
-        status: 'candidate',
-        products: { from: product, to: product },
       })
     }
   }
