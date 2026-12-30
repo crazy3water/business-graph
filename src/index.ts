@@ -49,7 +49,15 @@ export type {
 export { GraphService } from './service.js'
 export { readCandidateSource, extractDependencies } from './service.js'
 export type { BindOptions, BindResult } from './service.js'
-export type { ChainDetailResult, ChainListResult, SeamResult } from './service.js'
+export type {
+  AnalyzeAllEntry,
+  AnalyzeAllOptions,
+  AnalyzeAllResult,
+  ChainDetailResult,
+  ChainListResult,
+  ProposalListResult,
+  SeamResult,
+} from './service.js'
 export { buildGraph } from './graph.js'
 export type { BuildGraphOptions, BuildGraphResult } from './graph.js'
 export {

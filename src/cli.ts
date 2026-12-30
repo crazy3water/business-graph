@@ -408,7 +408,7 @@ async function commandAnalyze(
     }
 
     if (flagSwitch(flags, 'all')) {
-      return await analyzeEveryEntry(context, options, flags, root, status)
+      return await analyzeEveryEntry(context, options, flags, root)
     }
 
     const routes = await context.codeGraph.routes(root)
@@ -529,74 +529,62 @@ async function analyzeEveryEntry(
   options: CliOptions,
   flags: Flags,
   root: string,
-  status: CodeGraphStatus,
 ): Promise<number> {
-  const routes = await context.codeGraph.routes(root)
+  const service = new GraphService({
+    store: context.store,
+    codeGraph: context.codeGraph,
+    defaultProjectRoot: root,
+  })
   const method = flagString(flags, 'method')?.toUpperCase()
   const contains = flagString(flags, 'contains')
   const depth = flagNumber(flags, 'depth') ?? 3
   const maxCandidates = flagNumber(flags, 'candidates') ?? 60
-  const limit = flagNumber(flags, 'limit') ?? routes.length
+  const limit = flagNumber(flags, 'limit')
   const withPages = flagSwitch(flags, 'with-pages')
 
-  const wanted = routes.filter((route) => {
-    if (method && route.method.toUpperCase() !== method) return false
-    if (contains && !route.path.includes(contains)) return false
-    // A page route has no method: it is a screen in the front end, not an
-    // entry of the product. The graph is about entries, so it stays out
-    // unless the customer asks for it.
-    if (!withPages && !route.method?.trim()) return false
-    return true
-  })
-  const selected = wanted.slice(0, limit)
-  if (selected.length === 0) {
-    options.stderr('no route matched. Look at the index with `business-graph catalog`.\n')
+  try {
+    const result = await service.analyzeAll(root, {
+      method,
+      contains,
+      depth,
+      maxCandidates,
+      limit,
+      withPages,
+      onProgress: (progress) => {
+        const label = `[${progress.done}/${progress.total}] ${progress.method} ${progress.path}`
+        if (progress.error) options.stderr(`${label} — 失败: ${progress.error}\n`)
+        else {
+          options.stderr(
+            `${label} — ${progress.steps ?? 0} 步调用链, ${progress.decisions ?? 0} 个决策点\n`,
+          )
+        }
+      },
+    })
+
+    const pages = result.skipped
+    const payload = {
+      analysed: result.analysed,
+      failed: result.failed,
+      entries: result.entries,
+      failures: result.failures,
+    }
+    const lines = [
+      `analysed ${result.analysed} of ${result.analysed + result.failed} entries in ${result.project.name}`,
+      `failed: ${result.failed}`,
+      pages > 0 && !withPages
+        ? `skipped ${pages} page routes (no HTTP method; --with-pages to include them)`
+        : '',
+      ...result.failures.slice(0, 10).map((failure) => `  ${failure}`),
+      '',
+      '下一步：business-graph review 把决策点写成规则；business-graph export 出图',
+    ]
+    emit(context, options, lines.join('\n'), payload)
+    return result.failed > 0 && result.analysed === 0 ? 1 : 0
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error)
+    options.stderr(`${message}\n`)
     return 1
   }
-
-  const project = context.store.upsertProject({
-    rootPath: root,
-    routeCount: status.routeCount ?? routes.length,
-    framework: status.languages?.join('/') ?? '',
-  })
-
-  // The files are read once, not once per entry.
-  const cache = new Map<string, string>()
-  const done: { method: string; path: string; steps: number; decisions: number }[] = []
-  const failures: string[] = []
-
-  for (let index = 0; index < selected.length; index += 1) {
-    const route = selected[index]
-    const label = `${route.method} ${route.path}`
-    try {
-      const chainNodes = await buildCallChain(context.codeGraph, root, route, { maxDepth: depth })
-      const chain = chainToSteps(chainNodes)
-      const files = [...new Set([route.file, ...chain.map((step) => step.file)])]
-      const candidates = collectDecisionCandidates(root, files, { maxTotal: maxCandidates, cache })
-      saveAnalyzedEntry(context, project.id, route.method, route.path, chain, candidates, {})
-      done.push({ method: route.method, path: route.path, steps: chain.length, decisions: candidates.length })
-      options.stderr(
-        `[${index + 1}/${selected.length}] ${label} — ${chain.length} 步调用链, ${candidates.length} 个决策点\n`,
-      )
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error)
-      failures.push(`${label}: ${message}`)
-      options.stderr(`[${index + 1}/${selected.length}] ${label} — 失败: ${message}\n`)
-    }
-  }
-
-  const pages = routes.length - routes.filter((route) => route.method?.trim()).length
-  const payload = { analysed: done.length, failed: failures.length, entries: done }
-  const lines = [
-    `analysed ${done.length} of ${selected.length} entries in ${project.name}`,
-    `failed: ${failures.length}`,
-    pages > 0 && !withPages ? `skipped ${pages} page routes (no HTTP method; --with-pages to include them)` : '',
-    ...failures.slice(0, 10).map((failure) => `  ${failure}`),
-    '',
-    '下一步：business-graph review 把决策点写成规则；business-graph export 出图',
-  ]
-  emit(context, options, lines.join('\n'), payload)
-  return 0
 }
 
 async function commandResolve(

@@ -90,6 +90,54 @@ export interface CatalogResult {
   warnings: string[]
 }
 
+/** What to ask for when a whole project is read into the graph. */
+export interface AnalyzeAllOptions {
+  /** Only the entries with this method. */
+  method?: string
+  /** Only the entries whose path holds this text. */
+  contains?: string
+  /** How deep the call chain of an entry is walked. */
+  depth?: number
+  /** How many decision points one entry may record. */
+  maxCandidates?: number
+  /** How many entries at most. */
+  limit?: number
+  /** Read the page routes of a front end as well. */
+  withPages?: boolean
+  /** Told what happened after every entry. */
+  onProgress?: (progress: {
+    done: number
+    total: number
+    method: string
+    path: string
+    steps?: number
+    decisions?: number
+    error?: string
+  }) => void
+}
+
+/** One entry that was read into the graph. */
+export interface AnalyzeAllEntry {
+  method: string
+  path: string
+  steps: number
+  decisions: number
+}
+
+/** The result of reading a whole project into the graph. */
+export interface AnalyzeAllResult {
+  project: ProjectInfo
+  /** How many entries were read. */
+  analysed: number
+  /** How many could not be read. */
+  failed: number
+  /** How many page routes were left out. */
+  skipped: number
+  entries: AnalyzeAllEntry[]
+  failures: string[]
+  warnings: string[]
+}
+
 /**
  * The result of reading the chains of a project.
  */
@@ -478,6 +526,131 @@ export class GraphService {
       warnings,
       branches: [],
     }
+  }
+
+  /**
+   * Read every entry of the project into the graph.
+   *
+   * A large project has hundreds of entries, and a customer should not have
+   * to name them one by one to get a graph. This walks the index once,
+   * records the call chain and the branches of every entry, and reports its
+   * progress as it goes — a run over a big repository takes minutes.
+   *
+   * The page routes of a front end have no method: they are screens, not
+   * entries of the product, so they stay out unless they are asked for.
+   */
+  async analyzeAll(rootPath: string, options: AnalyzeAllOptions = {}): Promise<AnalyzeAllResult> {
+    const root = resolve(rootPath)
+    const project = await this.project(root)
+    const status = await this.codeGraph.status(root)
+    if (!status.initialized) {
+      throw new Error(
+        `${root} has no CodeGraph index. Run \`codegraph init ${root}\` before analysing it.`,
+      )
+    }
+
+    const routes = await this.codeGraph.routes(root)
+    const method = options.method?.trim().toUpperCase()
+    const contains = options.contains?.trim()
+    const wanted = routes.filter((route) => {
+      if (method && route.method.toUpperCase() !== method) return false
+      if (contains && !route.path.includes(contains)) return false
+      if (!options.withPages && !route.method?.trim()) return false
+      return true
+    })
+    const selected = wanted.slice(0, Math.max(1, options.limit ?? wanted.length))
+    if (selected.length === 0) {
+      throw new Error(
+        `no route matches ${method ?? 'ANY'} ${contains ?? ''} in ${root}. ` +
+          `CodeGraph knows ${routes.length} routes.`,
+      )
+    }
+
+    // The files are read once, not once per entry.
+    const cache = new Map<string, string>()
+    const entries: AnalyzeAllEntry[] = []
+    const failures: string[] = []
+    for (let index = 0; index < selected.length; index += 1) {
+      const route = selected[index]
+      try {
+        const chainNodes = await buildCallChain(this.codeGraph, root, route, {
+          maxDepth: options.depth ?? 3,
+        })
+        const chain = chainToSteps(chainNodes)
+        const files = [...new Set([route.file, ...chain.map((step) => step.file)])]
+        const candidates = collectDecisionCandidates(root, files, {
+          maxTotal: options.maxCandidates ?? 60,
+          cache,
+        })
+        this.writeEntry(project.id, route.method, route.path, chain, candidates)
+        const info = {
+          method: route.method,
+          path: route.path,
+          steps: chain.length,
+          decisions: candidates.length,
+        }
+        entries.push(info)
+        options.onProgress?.({ done: index + 1, total: selected.length, ...info })
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error)
+        failures.push(`${route.method} ${route.path}: ${message}`)
+        options.onProgress?.({
+          done: index + 1,
+          total: selected.length,
+          method: route.method,
+          path: route.path,
+          error: message,
+        })
+      }
+    }
+
+    const pages = routes.length - routes.filter((route) => route.method?.trim()).length
+    const warnings: string[] = []
+    if (pages > 0 && !options.withPages) {
+      warnings.push(`skipped ${pages} page routes (no HTTP method)`)
+    }
+    return {
+      project,
+      analysed: entries.length,
+      failed: failures.length,
+      skipped: pages,
+      entries,
+      failures,
+      warnings,
+    }
+  }
+
+  /**
+   * Write one entry into the knowledge base, keeping what is already known.
+   *
+   * An analysis writes the chain and the branches. It never touches the
+   * rules, the name or the product: those are what a human decided.
+   */
+  private writeEntry(
+    projectId: string,
+    method: string,
+    path: string,
+    chain: ChainStep[],
+    candidates: DecisionCandidate[],
+  ): void {
+    const existing = this.store.getProfileByRoute(projectId, method, path)
+    this.store.saveProfile({
+      projectId,
+      method,
+      path,
+      title: existing?.title ?? '',
+      summary: existing?.summary ?? '',
+      product: existing?.product ?? '',
+      tags: existing?.tags ?? [],
+      status: existing?.status ?? 'draft',
+      rules: existing?.rules ?? [],
+      chain,
+      candidates,
+      dependencies: existing?.dependencies ?? [],
+      dataContract: existing?.dataContract ?? {},
+      coverage: existing?.coverage,
+      sourceRefs: existing?.sourceRefs ?? [],
+    })
   }
 
   /**
