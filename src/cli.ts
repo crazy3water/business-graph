@@ -271,6 +271,7 @@ function openContext(options: CliOptions, flags: Flags): Context {
   const database = openDatabase({ path })
   const store = new KnowledgeStore(database.db)
   const codeGraph = new CodeGraph({
+    binary: flagString(flags, 'codegraph-bin'),
     logger: { warn: (message) => options.stderr(`${message}\n`) },
   })
   return {
@@ -1390,6 +1391,7 @@ function printHelp(options: CliOptions): void {
       '  --home <dir>        数据目录（默认 ~/.business-graph，或 $BUSINESS_GRAPH_HOME）',
       '  --project <path>    仓库路径',
       '  --json              以 JSON 输出',
+      '  --codegraph-bin <p> CodeGraph 可执行文件（默认 $CODEGRAPH_BIN，或 PATH 上的 codegraph）',
       '',
       `规则类型：${RULE_KINDS.join(' / ')}`,
       '',

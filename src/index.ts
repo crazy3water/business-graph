@@ -11,6 +11,8 @@ export * from './model.js'
 export * from './protocol.js'
 export * from './paths.js'
 export { CodeGraph } from './codegraph.js'
+export { planSpawn, resolveBinary, escapeWindowsArgument, findCodeGraphEntry } from './spawn.js'
+export type { SpawnPlan, PlanOptions } from './spawn.js'
 export {
   buildCallChain,
   chainToSteps,

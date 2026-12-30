@@ -19,6 +19,8 @@ import { execFile } from 'node:child_process'
 import { accessSync, constants, existsSync } from 'node:fs'
 import { dirname, isAbsolute, resolve } from 'node:path'
 
+import { planSpawn, resolveBinary } from './spawn.js'
+
 /** One route as CodeGraph knows it. */
 export interface CodeGraphRoute {
   /** Node id, stable for a given index. */
@@ -119,7 +121,7 @@ export class CodeGraph {
   private availability: { at: number; ok: boolean } | null = null
 
   constructor(options: CodeGraphOptions = {}) {
-    this.binary = options.binary && options.binary.trim() ? options.binary : 'codegraph'
+    this.binary = resolveBinary(options.binary)
     this.timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS
     this.cacheTtlMs = options.cacheTtlMs ?? DEFAULT_CACHE_TTL_MS
     this.logger = options.logger
@@ -250,18 +252,20 @@ export class CodeGraph {
    */
   private async run(args: string[], cwd?: string): Promise<string> {
     return new Promise<string>((resolvePromise, reject) => {
+      const plan = planSpawn(this.binary, args)
       execFile(
-        this.binary,
-        args,
+        plan.file,
+        plan.args,
         {
           cwd,
           timeout: this.timeoutMs,
           maxBuffer: 32 * 1024 * 1024,
           env: { ...process.env, NO_COLOR: '1' },
+          windowsVerbatimArguments: plan.verbatim,
         },
         (error, stdout, stderr) => {
           if (error) {
-            const detail = (stderr || '').trim() || error.message
+            const detail = (stderr || '').trim() || describeFailure(error, this.binary)
             reject(new Error(`codegraph ${args[0]} failed: ${detail}`))
             return
           }
@@ -304,6 +308,31 @@ export class CodeGraph {
 
 function numberOf(value: unknown): number {
   return typeof value === 'number' && Number.isFinite(value) ? value : 0
+}
+
+/**
+ * What to say when the CLI could not be started at all.
+ *
+ * The usual cause is that the CLI is not installed, or that it is installed
+ * under a name Node does not look for — on Windows that is `codegraph.cmd`
+ * against a bare `codegraph`. The message says which of the two it is
+ * instead of repeating ENOENT.
+ */
+function describeFailure(error: { code?: string | number | null; message?: string }, binary: string): string {
+  if (error.code === 'ENOENT') {
+    return (
+      `the CLI "${binary}" was not found. Install it with ` +
+      '`npm i -g @colbymchenry/codegraph`, or point CODEGRAPH_BIN at the executable.'
+    )
+  }
+  if (error.code === 'EINVAL') {
+    return (
+      `"${binary}" could not be started. On Windows the CLI is installed as a ` +
+      '.cmd file, which Node cannot run directly: set CODEGRAPH_BIN to the ' +
+      'JavaScript entry of the package instead.'
+    )
+  }
+  return error.message ?? 'the CLI could not be started'
 }
 
 /**
