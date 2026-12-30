@@ -5,10 +5,11 @@
  * so the two halves can never drift apart: whatever the sidebar shows is
  * exactly what the agent sees.
  */
-import { existsSync, readFileSync } from 'node:fs'
-import { basename, join, resolve } from 'node:path'
+import { existsSync, readFileSync, statSync } from 'node:fs'
+import { basename, join, relative, resolve } from 'node:path'
 
 import type {
+  EntryKind,
   ProductEntry,
   ProductEntrySummary,
   BusinessRule,
@@ -25,6 +26,7 @@ import type {
 } from './protocol.js'
 import {
   buildCallChain,
+  buildCallChainFromSymbol,
   chainToSteps,
   collectDecisionCandidates,
   extractSignature,
@@ -45,6 +47,69 @@ import type { KnowledgeStore, ProfileQuery, SaveProfileInput } from './store.js'
 import { projectId } from './store.js'
 import { rememberAnalysis, reviewCandidates } from './query.js'
 import type { RememberAnalysisResult, ReviewInput, ReviewResult } from './query.js'
+import { loadBoundaryRules } from './boundary-rules.js'
+import { boundaryRulesPath } from './boundary-rules.js'
+import type { BoundaryRule } from './boundary-rules.js'
+import { findSymbolAtLine, scanBoundaries } from './boundary-scan.js'
+import type { BoundaryCandidate } from './boundary-scan.js'
+
+/** How a boundary scan should behave. */
+export interface BoundaryScanOptions {
+  /** Write the doors into the graph. Defaults to true. */
+  write?: boolean
+  /** How deep the call chain behind a door may go. */
+  depth?: number
+  /** How many files the scan may read. */
+  maxFiles?: number
+}
+
+/** A door a person puts in by hand. */
+export interface AddBoundaryInput {
+  /** What kind of door it is: an rpc call, a queue, a scheduled job. */
+  kind: EntryKind
+  /** What callers use to reach it. */
+  identity: string
+  /** Where it lives in the code. */
+  file?: string
+  /** The line the definition starts at. */
+  line?: number
+  /** The name of the definition, when it is not written down. */
+  symbol?: string
+  /** The chain it starts. */
+  chain?: string
+  /** The name a person gives it. */
+  title?: string
+  /** One line about what it does. */
+  summary?: string
+  /** Labels. */
+  tags?: string[]
+  /** How deep the call chain behind it may go. */
+  depth?: number
+}
+
+/** What a boundary scan found and what it wrote down. */
+export interface BoundaryScanResult {
+  project: ProjectInfo
+  /** How many rules the repository has. */
+  rules: number
+  /** The doors the rules pointed at. */
+  candidates: BoundaryCandidate[]
+  /** How many doors were written into the graph. */
+  written: number
+  /** How many doors keep the name a person gave them. */
+  kept: number
+  warnings: string[]
+}
+
+/** Options of a boundary scan. */
+export interface BoundaryScanOptions {
+  /** Write the doors into the graph. Off by default: a scan may look. */
+  write?: boolean
+  /** How deep the call chain behind a door is walked. */
+  depth?: number
+  /** How many files are read at most. */
+  maxFiles?: number
+}
 
 /** Options of the service. */
 export interface GraphServiceOptions {
@@ -489,6 +554,13 @@ export class GraphService {
     const routes = await this.codeGraph.routes(root)
     const resolution = resolveRoute(routes, method, path)
     if (!resolution) {
+      // Not a route — but it may be a door that was put in by hand or found
+      // by a rule. A door is analysed the same way: the call chain behind
+      // it, the decisions inside it, the files it touches.
+      const door = this.store.getProfileByRoute(project.id, method.toUpperCase(), path)
+      if (door && door.entryKind !== 'http') {
+        return this.analyzeDoor(root, project, door, options)
+      }
       throw new Error(
         `no route matches ${method || 'ANY'} ${path} in ${root}. ` +
           `Call api_catalog first to see the ${routes.length} routes CodeGraph knows.`,
@@ -534,6 +606,77 @@ export class GraphService {
       route,
       match: resolution.match,
       alternatives: resolution.alternatives,
+      chain,
+      candidates,
+      entry,
+      dependencies,
+      files,
+      warnings,
+      branches: [],
+    }
+  }
+
+  /**
+   * Analyse a door that is not a route.
+   *
+   * An RPC method, a queue consumer or a scheduled job has no route, but it
+   * has the same anatomy: a place in the code, a call chain behind it and
+   * the decisions inside it. The chain is rebuilt from CodeGraph when the
+   * door knows its symbol, and the file the door lives in is what the
+   * decisions are looked for in.
+   */
+  private async analyzeDoor(
+    root: string,
+    project: ProjectInfo,
+    door: ProductEntry,
+    options: AnalyzeOptions,
+  ): Promise<AnalysisResult> {
+    const warnings: string[] = []
+    const file = door.entryFile ?? ''
+    const symbol = door.entrySymbol ?? ''
+    let chain = door.chain
+    if (chain.length === 0 && symbol && file) {
+      const nodes = await this.readBoundaryChain(
+        root,
+        {
+          symbol,
+          className: '',
+          file,
+          line: door.entryLine ?? 1,
+        } as BoundaryCandidate,
+        options.depth ?? 3,
+      )
+      chain = nodes
+    }
+    if (chain.length === 0) {
+      warnings.push(
+        'the call chain behind this door is empty — CodeGraph could not resolve its symbol, or the door has no callee.',
+      )
+    }
+    const files = [...new Set([file, ...chain.map((step) => step.file)].filter(Boolean))]
+    const candidates = collectDecisionCandidates(root, files, {
+      maxTotal: options.maxCandidates ?? 80,
+    })
+    if (candidates.length === 0 && files.length > 0) {
+      warnings.push('no decision candidate was found in the files of this door.')
+    }
+
+    const route: CodeGraphRoute = {
+      id: `door:${door.method}:${door.path}`,
+      symbol: symbol || door.title || door.path,
+      method: door.method,
+      path: door.path,
+      file,
+      line: door.entryLine ?? 0,
+    }
+    const entry = this.readEntry(root, route)
+    const dependencies = extractDependencies(root, files)
+
+    return {
+      project,
+      route,
+      match: 'exact',
+      alternatives: [],
       chain,
       candidates,
       entry,
@@ -803,10 +946,238 @@ export class GraphService {
    * not stored: it is read from the profiles and the bindings every time, so
    * it can never be older than what it is made of.
    */
+  /**
+   * Find the doors the boundary rules point at.
+   *
+   * A rule says how to recognise a door the route index cannot see: an RPC
+   * method, a queue consumer, a scheduled job. The scan walks the repository,
+   * finds the places the rules point at and — when it is told to write — puts
+   * them into the graph as entries of their own kind, with the call chain
+   * CodeGraph knows behind them.
+   *
+   * A door a person has taken over is never overwritten.
+   */
+  async scanBoundaries(
+    rootPath: string,
+    options: BoundaryScanOptions = {},
+  ): Promise<BoundaryScanResult> {
+    const root = resolve(rootPath)
+    // The project is registered on the way: a repository that has doors but
+    // no graph yet still deserves one.
+    const project = await this.project(root)
+    const warnings: string[] = []
+    const rules = this.readBoundaryRules(root, warnings)
+    const candidates = scanBoundaries(root, rules, { maxFiles: options.maxFiles })
+    const seen = new Set<string>()
+    const unique = candidates.filter((candidate) => {
+      const key = `${candidate.kind}:${candidate.identity}`
+      if (seen.has(key)) return false
+      seen.add(key)
+      return true
+    })
+
+    let written = 0
+    let kept = 0
+    if (options.write !== false) {
+      for (const candidate of unique) {
+        const method = candidate.kind.toUpperCase()
+        const path = candidate.identity
+        const existing = this.store.getProfileByRoute(project.id, method, path)
+        if (existing?.locked) kept += 1
+        const steps = await this.readBoundaryChain(root, candidate, options.depth ?? 3)
+        this.store.saveProfile({
+          projectId: project.id,
+          method,
+          path,
+          title: candidate.title || existing?.title || '',
+          summary: candidate.summary || existing?.summary || '',
+          product: candidate.chain || existing?.product || '',
+          tags: existing?.tags ?? [],
+          status: existing?.status,
+          rules: existing?.rules,
+          chain: steps.length > 0 ? steps : (existing?.chain ?? []),
+          candidates: existing?.candidates,
+          dependencies: existing?.dependencies,
+          dataContract: existing?.dataContract,
+          coverage: existing?.coverage,
+          sourceRefs: existing?.sourceRefs ?? [],
+          entryKind: candidate.kind,
+          entrySource: existing?.entrySource === 'human' ? 'human' : 'rule',
+          entryFile: candidate.file,
+          entryLine: candidate.line,
+          entrySymbol: candidate.symbol,
+        })
+        written += 1
+      }
+      this.rememberBoundaryScan(root, project.id)
+    }
+
+    return { project, rules: rules.length, candidates: unique, written, kept, warnings }
+  }
+
+  /**
+   * Put a door in by hand.
+   *
+   * A rule only points at doors whose shape the code already wears — a
+   * decorator, an annotation. But a business knows its doors in another way:
+   * someone says "this is where a message comes in". Adding one is not a
+   * lookup, it is the beginning of a chain: the door gets a name, a place in
+   * a chain, and the call chain CodeGraph knows behind it.
+   *
+   * A door added this way belongs to the person who added it: a later scan
+   * refreshes the code behind it but never renames it.
+   */
+  async addBoundary(rootPath: string, input: AddBoundaryInput): Promise<ProductEntry> {
+    const root = resolve(rootPath)
+    const project = await this.project(root)
+    const kind = input.kind
+    const method = kind.toUpperCase()
+    const path = input.identity.trim()
+    if (!path) throw new Error('a door needs an identity: what callers use to reach it')
+
+    const warnings: string[] = []
+    const file = input.file ? resolve(root, input.file) : ''
+    let symbol = input.symbol ?? ''
+    let line = input.line ?? 0
+    let className = ''
+    if (!symbol && file) {
+      const text = readTextFile(file)
+      const definition = text ? findSymbolAtLine(text, line || 1) : null
+      if (definition) {
+        symbol = definition.name
+        className = definition.className
+        line = definition.line
+      } else {
+        warnings.push(`no definition found at ${input.file}:${line || 1} — pass --symbol`)
+      }
+    }
+
+    const steps =
+      symbol && file
+        ? await this.readBoundaryChain(root, { symbol, className, file: relative(root, file), line } as BoundaryCandidate, input.depth ?? 3)
+        : []
+
+    this.store.saveProfile({
+      projectId: project.id,
+      method,
+      path,
+      title: input.title ?? path,
+      summary: input.summary ?? '',
+      product: input.chain ?? '',
+      tags: input.tags ?? [],
+      status: 'draft',
+      rules: [],
+      chain: steps,
+      candidates: [],
+      dependencies: [],
+      dataContract: {},
+      coverage: undefined,
+      sourceRefs: [],
+      entryKind: kind,
+      entrySource: 'human',
+      locked: true,
+      entryFile: input.file ? relative(root, resolve(root, input.file)) : undefined,
+      entryLine: line || undefined,
+      entrySymbol: symbol || undefined,
+    }, { overwrite: true })
+
+    const entry = this.store.getProfileByRoute(project.id, method, path)
+    if (!entry) throw new Error(`the door ${method} ${path} did not stay in the graph`)
+    return entry
+  }
+
+  /**
+   * The call chain behind a door.
+   *
+   * CodeGraph knows the edges; the scanner only knows where the door is.
+   * When the symbol cannot be resolved the chain is empty — a door without a
+   * chain is still a door.
+   */
+  private async readBoundaryChain(
+    root: string,
+    candidate: BoundaryCandidate,
+    depth: number,
+  ): Promise<ChainStep[]> {
+    const names = candidate.className
+      ? [`${candidate.className}::${candidate.symbol}`, candidate.symbol]
+      : [candidate.symbol]
+    for (const name of names) {
+      try {
+        const nodes = await buildCallChainFromSymbol(
+          this.codeGraph,
+          root,
+          { symbol: name, file: candidate.file, line: candidate.line },
+          { maxDepth: depth },
+        )
+        if (nodes.length > 0) return chainToSteps(nodes)
+      } catch {
+        // A symbol CodeGraph cannot resolve simply has no chain.
+      }
+    }
+    return []
+  }
+
+  /**
+   * Read the boundary rules of a repository.
+   *
+   * A broken rules file is a warning, not a failure: the rest of the tool
+   * still works without it.
+   */
+  private readBoundaryRules(root: string, warnings: string[]): BoundaryRule[] {
+    try {
+      return loadBoundaryRules(root)
+    } catch (error) {
+      warnings.push(error instanceof Error ? error.message : String(error))
+      return []
+    }
+  }
+
+  /**
+   * Refresh the doors when the rules changed.
+   *
+   * The rules file travels with the repository, so it changes when the code
+   * changes. The tool notices that the file was touched and looks for the
+   * doors again — quietly, in the background of a command that asked for
+   * something else.
+   */
+  private async ensureBoundaries(root: string, project: ProjectInfo, warnings: string[]): Promise<void> {
+    const path = boundaryRulesPath(root)
+    if (!existsSync(path)) return
+    let stamp = 0
+    try {
+      stamp = statSync(path).mtimeMs
+    } catch {
+      return
+    }
+    const key = `boundary-scan:${project.id}`
+    const last = Number(this.store.getMeta(key) ?? '0')
+    if (last >= stamp) return
+    try {
+      await this.scanBoundaries(root, { write: true })
+    } catch (error) {
+      warnings.push(
+        `the boundary rules could not be applied: ${error instanceof Error ? error.message : String(error)}`,
+      )
+    }
+  }
+
+  /**
+   * When the doors were looked for last.
+   */
+  private rememberBoundaryScan(root: string, projectId: string): void {
+    try {
+      const stamp = statSync(boundaryRulesPath(root)).mtimeMs
+      this.store.setMeta(`boundary-scan:${projectId}`, String(stamp))
+    } catch {
+      // A repository without a rules file has nothing to remember.
+    }
+  }
+
   async chains(rootPath: string, options: ChainOptions = {}): Promise<ChainListResult> {
     const root = resolve(rootPath)
     const project = this.requireProject(root)
     const warnings: string[] = []
+    await this.ensureBoundaries(root, project, warnings)
     const routes = await this.readRoutes(root, warnings)
     const chains = await buildChains(
       {
@@ -848,6 +1219,7 @@ export class GraphService {
     if (!wanted) throw new Error('usage: business-graph chain <chain name or id>')
 
     const warnings: string[] = []
+    await this.ensureBoundaries(root, project, warnings)
     const routes = await this.readRoutes(root, warnings)
     const chains = await buildChains(
       {
@@ -877,6 +1249,7 @@ export class GraphService {
     const root = resolve(rootPath)
     const project = this.requireProject(root)
     const warnings: string[] = []
+    await this.ensureBoundaries(root, project, warnings)
     const routes = await this.readRoutes(root, warnings)
     const candidates = await buildSeamCandidates(
       {
@@ -1085,24 +1458,32 @@ export class GraphService {
       )
     }
 
-    const profile = this.store.saveProfile({
-      projectId: project.id,
-      method,
-      path,
-      operationId: existing.operationId ?? undefined,
-      title: input.title ?? existing.title ?? '',
-      summary: input.summary ?? existing.summary ?? '',
-      product: input.chain ?? existing.product ?? '',
-      tags: existing.tags,
-      status: existing.status,
-      rules: existing.rules,
-      chain: existing.chain,
-      candidates: existing.candidates,
-      dependencies: existing.dependencies,
-      dataContract: existing.dataContract,
-      coverage: existing.coverage,
-      sourceRefs: existing.sourceRefs,
-    })
+    const profile = this.store.saveProfile(
+      {
+        projectId: project.id,
+        method,
+        path,
+        operationId: existing.operationId ?? undefined,
+        title: input.title ?? existing.title ?? '',
+        summary: input.summary ?? existing.summary ?? '',
+        product: input.chain ?? existing.product ?? '',
+        tags: existing.tags,
+        status: existing.status,
+        rules: existing.rules,
+        chain: existing.chain,
+        candidates: existing.candidates,
+        dependencies: existing.dependencies,
+        dataContract: existing.dataContract,
+        coverage: existing.coverage,
+        sourceRefs: existing.sourceRefs,
+        entryKind: existing.entryKind,
+        entrySource: existing.entrySource,
+        // A person has taken this entry over: the tool refreshes what the
+        // code says, but it no longer overwrites what the business calls it.
+        locked: true,
+      },
+      { overwrite: true },
+    )
 
     return {
       profile,

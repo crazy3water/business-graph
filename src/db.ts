@@ -18,7 +18,7 @@ import { mkdirSync } from 'node:fs'
 import { dirname } from 'node:path'
 
 /** Current schema version. Bump this and append a migration below. */
-export const SCHEMA_VERSION = 6
+export const SCHEMA_VERSION = 8
 
 /** A single forward migration step. */
 export interface Migration {
@@ -235,6 +235,37 @@ export const MIGRATIONS: readonly Migration[] = [
        )`,
       `CREATE INDEX IF NOT EXISTS idx_proposals_project ON api_proposals(project_id)`,
       `CREATE INDEX IF NOT EXISTS idx_proposals_status ON api_proposals(project_id, status)`,
+    ],
+  },
+  {
+    version: 7,
+    name: 'entry-kind-source-lock',
+    statements: [
+      // An entry is not always a route. A repository also has RPC methods,
+      // queue consumers and scheduled jobs; each of them starts a chain, and
+      // each of them has to be pointed at by a boundary rule because the
+      // route index cannot see them.
+      //
+      // The three columns answer three questions about an entry: what kind
+      // of boundary it is, where the tool learned about it, and whether a
+      // person has taken it over. A locked entry is never overwritten.
+      `ALTER TABLE api_profiles ADD COLUMN entry_kind TEXT NOT NULL DEFAULT 'http'`,
+      `ALTER TABLE api_profiles ADD COLUMN entry_source TEXT NOT NULL DEFAULT 'codegraph'`,
+      `ALTER TABLE api_profiles ADD COLUMN locked INTEGER NOT NULL DEFAULT 0`,
+    ],
+  },
+  {
+    version: 8,
+    name: 'entry-location',
+    statements: [
+      // A door has a place in the code. For an HTTP route the route index
+      // knows it; for an RPC method, a queue consumer or a scheduled job the
+      // tool had to be told, or had to find it by a rule. These three
+      // columns keep that place, so the door can be read, re-read and
+      // analysed like any other entry.
+      `ALTER TABLE api_profiles ADD COLUMN entry_file TEXT`,
+      `ALTER TABLE api_profiles ADD COLUMN entry_line INTEGER`,
+      `ALTER TABLE api_profiles ADD COLUMN entry_symbol TEXT`,
     ],
   },
 ]

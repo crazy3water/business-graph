@@ -12,6 +12,31 @@
 export type ProfileStatus = 'draft' | 'confirmed'
 
 /**
+ * What kind of entry an entry is.
+ *
+ * An HTTP route is the default. The other kinds are the boundaries a
+ * repository has besides its routes: an RPC method, a queue consumer, a
+ * scheduled job. They start a chain just like a route does, they are simply
+ * not found by the route index — a boundary rule has to point at them.
+ */
+export type EntryKind = 'http' | 'rpc' | 'mq' | 'job' | 'other'
+
+/** Every entry kind, in the order the UI lists them. */
+export const ENTRY_KINDS: readonly EntryKind[] = ['http', 'rpc', 'mq', 'job', 'other']
+
+/**
+ * Where an entry came from.
+ *
+ * `codegraph` — the route index found it.
+ * `rule` — a boundary rule pointed at it.
+ * `human` — a person wrote it down.
+ *
+ * The source decides who may overwrite it: the tool refreshes what it found
+ * itself, and leaves alone what a person wrote.
+ */
+export type EntrySource = 'codegraph' | 'rule' | 'human'
+
+/**
  * Kind of a business rule.
  *
  * The kinds exist so that a requirement assessment can tell *what kind of
@@ -135,6 +160,18 @@ export interface ProductEntry extends ProductEntrySummary {
   sourceRefs: SourceRef[]
   createdAt: number
   confirmedAt: number | null
+  /** What kind of boundary this entry is. */
+  entryKind: EntryKind
+  /** Where the entry came from. */
+  entrySource: EntrySource
+  /** A locked entry is never overwritten by the tool. */
+  locked: boolean
+  /** Where the door is in the code. */
+  entryFile?: string
+  /** The line the door starts at. */
+  entryLine?: number
+  /** The name of the definition behind the door. */
+  entrySymbol?: string
 }
 
 /** One indexed project. */

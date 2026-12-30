@@ -229,6 +229,32 @@ export async function buildCallChain(
   route: CodeGraphRoute,
   options: ChainOptions = {},
 ): Promise<ChainNode[]> {
+  return buildCallChainFromSymbol(
+    codeGraph,
+    projectRoot,
+    {
+      symbol: route.symbol || `${route.method} ${route.path}`,
+      file: route.file,
+      line: route.line,
+      kind: 'route',
+    },
+    options,
+  )
+}
+
+/**
+ * Walk the call chain behind a symbol.
+ *
+ * A boundary that is not a route — an RPC method, a queue consumer, a
+ * scheduled job — starts its chain at a symbol rather than at a route. The
+ * walk is the same one; only the door it starts from is different.
+ */
+export async function buildCallChainFromSymbol(
+  codeGraph: CodeGraph,
+  projectRoot: string,
+  start: { symbol: string; file: string; line: number; kind?: string },
+  options: ChainOptions = {},
+): Promise<ChainNode[]> {
   const maxDepth = options.maxDepth ?? 3
   const maxNodes = options.maxNodes ?? 60
   const maxFiles = options.maxFiles ?? 12
@@ -239,16 +265,16 @@ export async function buildCallChain(
 
   let frontier: ChainNode[] = [
     {
-      symbol: route.symbol || `${route.method} ${route.path}`,
-      file: route.file,
-      line: route.line,
-      kind: 'route',
+      symbol: start.symbol,
+      file: start.file,
+      line: start.line,
+      kind: start.kind ?? 'method',
       role: 'handler',
       depth: 0,
     },
   ]
-  seen.add(`${route.file}#${route.symbol}`)
-  files.add(route.file)
+  seen.add(`${start.file}#${start.symbol}`)
+  files.add(start.file)
 
   while (frontier.length > 0 && chain.length < maxNodes && files.size <= maxFiles) {
     const next: ChainNode[] = []

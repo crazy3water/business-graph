@@ -16,6 +16,7 @@ import {
   saveBoundaryRules,
 } from './boundary-rules.js'
 import type { BoundaryRule } from './boundary-rules.js'
+import { describeCandidate } from './boundary-scan.js'
 import type { DecisionCandidate } from './analysis.js'
 import { CodeGraph } from './codegraph.js'
 import type { CodeGraphStatus } from './codegraph.js'
@@ -32,8 +33,8 @@ import { renderGraphHtml } from './html.js'
 import { startChainServer } from './serve.js'
 import { KnowledgeStore } from './store.js'
 import { GraphService } from './service.js'
-import type { ChainStep, ProposalStatus, RuleKind } from './protocol.js'
-import { RULE_KINDS } from './protocol.js'
+import type { ChainStep, EntryKind, ProposalStatus, RuleKind } from './protocol.js'
+import { ENTRY_KINDS, RULE_KINDS } from './protocol.js'
 import { CORE_VERSION } from './version.js'
 
 /** How the command line is run. */
@@ -159,6 +160,7 @@ const VALUE_FLAGS = new Set([
   'decision',
   'depth',
   'evidence',
+  'file',
   'from-method',
   'glob',
   'from-path',
@@ -169,6 +171,7 @@ const VALUE_FLAGS = new Set([
   'kind',
   'label',
   'limit',
+  'line',
   'method',
   'name',
   'note',
@@ -183,6 +186,7 @@ const VALUE_FLAGS = new Set([
   'statement',
   'status',
   'summary',
+  'symbol',
   'target',
   'term',
   'title',
@@ -252,6 +256,11 @@ function flagNumber(flags: Flags, name: string): number | undefined {
 
 function flagSwitch(flags: Flags, name: string): boolean {
   return flags.switches.has(name) || flags.values.get(name) === 'true'
+}
+
+/** A flag that is on when it was given, whatever way it was given. */
+function flagBoolean(flags: Flags, name: string): boolean {
+  return flagSwitch(flags, name)
 }
 
 /* ------------------------------------------------------------------ */
@@ -409,49 +418,44 @@ async function commandAnalyze(
       return await analyzeEveryEntry(context, options, flags, root)
     }
 
-    const routes = await context.codeGraph.routes(root)
-    const resolution = resolveRoute(routes, method, path)
-    if (!resolution) throw new Error(`no route matches ${method} ${path} in ${root}`)
-
-    const chainNodes = await buildCallChain(context.codeGraph, root, resolution.route, {
-      maxDepth: flagNumber(flags, 'depth') ?? 3,
+    // The service knows both kinds of door: a route the index knows, and a
+    // door a person or a rule put in. Both are analysed the same way.
+    const service = new GraphService({
+      store: context.store,
+      codeGraph: context.codeGraph,
+      defaultProjectRoot: root,
     })
-    const chain = chainToSteps(chainNodes)
-    const files = [...new Set([resolution.route.file, ...chain.map((step) => step.file)])]
-    const candidates = collectDecisionCandidates(root, files, {
-      maxTotal: flagNumber(flags, 'candidates') ?? 60,
+    const analysis = await service.analyze(root, method, path, {
+      depth: flagNumber(flags, 'depth') ?? 3,
+      maxCandidates: flagNumber(flags, 'candidates') ?? 60,
     })
-
-    const project = context.store.upsertProject({
-      rootPath: root,
-      routeCount: status.routeCount ?? 0,
-      framework: status.languages?.join('/') ?? '',
-    })
+    const chain = analysis.chain
+    const candidates = analysis.candidates
 
     // The entry is recorded even when nothing was known about it before: the
     // chain is the first thing a change has to travel through.
-    saveAnalyzedEntry(context, project.id, method, resolution.route.path, chain, candidates, {
+    saveAnalyzedEntry(context, analysis.project.id, method, analysis.route.path, chain, candidates, {
       title: flagString(flags, 'title'),
       summary: flagString(flags, 'summary'),
       product: flagString(flags, 'product'),
     })
-    const entry = context.store.getProfileByRoute(project.id, method, resolution.route.path)
-    if (!entry) throw new Error(`the entry ${method} ${resolution.route.path} was not recorded`)
+    const entry = context.store.getProfileByRoute(analysis.project.id, method, analysis.route.path)
+    if (!entry) throw new Error(`the entry ${method} ${analysis.route.path} was not recorded`)
 
     const payload = {
       entry: {
         method: entry.method,
         path: entry.path,
-        file: resolution.route.file,
-        line: resolution.route.line,
-        match: resolution.match,
+        file: analysis.route.file,
+        line: analysis.route.line,
+        match: analysis.match,
       },
       chain,
       candidates,
     }
 
     const lines = [
-      `${method} ${resolution.route.path}  →  ${resolution.route.file}:${resolution.route.line}`,
+      `${method} ${analysis.route.path}  →  ${analysis.route.file}:${analysis.route.line}`,
       '',
       `调用链 (${chain.length})`,
       ...chain.map(
@@ -467,7 +471,9 @@ async function commandAnalyze(
             `${candidate.file}:${candidate.line}  [${candidate.kind}] ${candidate.condition}  (${candidate.importance.toFixed(2)})`,
         ),
       '',
-      `下一步：用 business-graph confirm --method ${method} --path ${resolution.route.path} --decision <file:line> --title <规则名> --statement <规则说明> --kind <${RULE_KINDS.join('|')}> 沉淀规则`,
+      ...analysis.warnings.map((warning) => `注意：${warning}`),
+      '',
+      `下一步：用 business-graph confirm --method ${method} --path ${analysis.route.path} --decision <file:line> --title <规则名> --statement <规则说明> --kind <${RULE_KINDS.join('|')}> 沉淀规则`,
     ]
 
     emit(context, options, lines.join('\n'), payload)
@@ -1349,7 +1355,68 @@ async function commandBoundary(
       return 0
     }
 
-    throw new Error('usage: business-graph boundary list|add|rm')
+    if (action === 'scan') {
+      const service = new GraphService({
+        store: context.store,
+        codeGraph: context.codeGraph,
+        defaultProjectRoot: root,
+      })
+      const result = await service.scanBoundaries(root, {
+        write: !flagBoolean(flags, 'dry-run'),
+        depth: flagNumber(flags, 'depth'),
+      })
+      const lines = result.candidates.map((candidate) => describeCandidate(candidate))
+      const head =
+        result.candidates.length === 0
+          ? result.rules === 0
+            ? `no boundary rule in ${boundaryRulesPath(root)}`
+            : 'no boundary found — the rules did not point at anything in this repository'
+          : `${result.candidates.length} door(s) found by ${result.rules} rule(s)` +
+            (flagBoolean(flags, 'dry-run')
+              ? '  (dry run: nothing was written)'
+              : `  ·  ${result.written} written, ${result.kept} keep the name a person gave them`)
+      emit(context, options, [head, ...lines].join('\n'), result)
+      return 0
+    }
+
+    if (action === 'new') {
+      const kind = flagString(flags, 'kind') as EntryKind | undefined
+      const identity = flagString(flags, 'identity') ?? positional[1]
+      if (!kind || !identity) {
+        throw new Error(
+          'usage: business-graph boundary new --kind rpc|mq|job|other --identity <id> --file <path> [--line <n>] [--symbol <name>] [--chain <name>] [--title <text>] [--summary <text>]',
+        )
+      }
+      if (!ENTRY_KINDS.includes(kind) || kind === 'http') {
+        throw new Error(`--kind must be one of ${ENTRY_KINDS.filter((k) => k !== 'http').join(' | ')}`)
+      }
+      const service = new GraphService({
+        store: context.store,
+        codeGraph: context.codeGraph,
+        defaultProjectRoot: root,
+      })
+      const entry = await service.addBoundary(root, {
+        kind,
+        identity,
+        file: flagString(flags, 'file'),
+        line: flagNumber(flags, 'line'),
+        symbol: flagString(flags, 'symbol'),
+        chain: flagString(flags, 'chain'),
+        title: flagString(flags, 'title'),
+        summary: flagString(flags, 'summary'),
+        depth: flagNumber(flags, 'depth'),
+      })
+      emit(
+        context,
+        options,
+        `door added: ${entry.method} ${entry.path}  ·  ${entry.title}  ·  ${entry.chain.length} step(s) behind it` +
+          (entry.product ? `  ·  chain: ${entry.product}` : ''),
+        entry,
+      )
+      return 0
+    }
+
+    throw new Error('usage: business-graph boundary list|add|rm|scan|new')
   } finally {
     context.database.close()
   }
@@ -1592,6 +1659,8 @@ function printHelp(options: CliOptions): void {
       '           [--title <名字>]',
       '                                        写一条规则：这个形状的代码就是一个入口',
       '  boundary rm <name>                   删掉一条规则',
+      '  boundary scan [--dry-run] [--depth <n>]',
+      '                                        按规则找门：把找到的入口写进图里',
       '',
       '  输出：',
       '  serve [--port <n>]                    起一个本地页面，链上可点「连接」提交申请',

@@ -129,3 +129,5 @@ export {
   saveBoundaryRules,
 } from './boundary-rules.js'
 export type { BoundaryKind, BoundaryRule } from './boundary-rules.js'
+export { describeCandidate, findSymbolAtLine, globToRegExp, scanBoundaries } from './boundary-scan.js'
+export type { BoundaryCandidate, ScanOptions } from './boundary-scan.js'

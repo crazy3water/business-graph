@@ -279,6 +279,10 @@ export async function collectFacts(
       : recorded.filter((step) => step.depth === 1).length > 0
         ? recorded.filter((step) => step.depth === 1)
         : recorded.slice(0, 1)
+    // A door that is not a route has no handler in the route index; the
+    // definition behind the door is the handler. Without this, every door
+    // that shares a helper would look as if it reached the others.
+    const isDoor = entry.entryKind !== 'http' && !!entry.entryFile && !!entry.entrySymbol
     facts.push({
       entry,
       key,
@@ -287,7 +291,9 @@ export async function collectFacts(
       // The raw material of a step is what the code says, not what the tool
       // can read right now.
       steps,
-      handlerKeys: new Set(handlers.map((node) => `${node.file}#${node.symbol}`)),
+      handlerKeys: isDoor
+        ? new Set([`${entry.entryFile}#${entry.entrySymbol}`])
+        : new Set(handlers.map((node) => `${node.file}#${node.symbol}`)),
       nodeKeys: new Set(steps.map((node) => `${node.file}#${node.symbol}`)),
     })
   }
@@ -334,7 +340,7 @@ export function findRelations(
         push(from.key, to.key, {
           kind: 'code',
           detail: `${from.entry.title || from.key} 的调用链走到了 ${to.entry.title || to.key} 的处理函数 ${symbol}`,
-          site: { file, line: to.route?.line ?? 0, symbol },
+          site: { file, line: to.route?.line ?? to.entry.entryLine ?? 0, symbol },
           status: from.entry.status === 'confirmed' && to.entry.status === 'confirmed' ? 'confirmed' : 'candidate',
         })
         break

@@ -7,6 +7,45 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-31
+
+A boundary is the start of a chain. The tool now finds the doors the index
+does not know, and lets a person put one in by hand.
+
+### Added
+
+- **`business-graph boundary scan`** — reads the boundary rules of the
+  repository, finds the doors they point at, and puts them into the graph
+  with their call chain. `--dry-run` looks without writing.
+- **`business-graph boundary new`** — puts one door in by hand: `--kind`,
+  `--identity`, `--file`, `--line`, `--chain`, `--title`. Adding a door by
+  hand is the beginning of a chain.
+- **The core knows where a door is** — `entryFile`, `entryLine` and
+  `entrySymbol` on every entry, so the analysis of a door can find the code
+  behind it.
+- **`GraphService.scanBoundaries` and `GraphService.addBoundary`** — the two
+  new doors of the library.
+
+### Fixed
+
+- **A rule's path really matches** — the glob `**/rpc/**` became a pattern
+  that no file could satisfy, so a rule that pointed at a directory found
+  nothing.
+- **A door's identity is the symbol it names** — a rule with `scope: method`
+  and no class produced an empty identity, and the door was dropped.
+- **The definition behind a door is found** — the symbol at a given line is
+  read out of the file; a module-level function has no class, and it used to
+  inherit the class that stood further up the file.
+- **The flags of a new door are read as values** — `--file`, `--line` and
+  `--symbol` were switches, so the words behind them were thrown away.
+- **Doors that share a helper are not neighbours** — the chain behind an RPC
+  tool ends in the same `_call` as every other one, and the tool read that as
+  one tool reaching another.
+- **The code may correct the kind of a door it found itself** — a door that
+  was written before the tool knew what kind of door it was kept the HTTP
+  default forever. A door a person put in by hand keeps the kind that person
+  gave it.
+
 ## [0.3.2] - 2026-12-31
 
 The release forgot its own number.

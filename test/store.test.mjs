@@ -251,6 +251,61 @@ describe('the knowledge store', () => {
     }
   })
 
+  it('lets the code correct the kind of a door it found itself', () => {
+    const { store, close } = freshStore()
+    try {
+      const project = store.upsertProject({ rootPath: '/tmp/repo-lock', name: 'repo-lock' })
+      // The first door was written before the tool knew what kind of door it
+      // was: it fell back to the HTTP default.
+      store.saveProfile({
+        projectId: project.id,
+        method: 'RPC',
+        path: 'srv#run',
+        title: 'srv#run',
+        entryKind: 'http',
+        entrySource: 'rule',
+        locked: true,
+      })
+      // A later scan knows the rule, and the rule says it is an RPC door.
+      store.saveProfile({
+        projectId: project.id,
+        method: 'RPC',
+        path: 'srv#run',
+        title: 'srv#run',
+        entryKind: 'rpc',
+        entrySource: 'rule',
+        chain: [{ symbol: '_call', file: 'srv.py', line: 39, role: 'util' }],
+      })
+      const profile = store.getProfileByRoute(project.id, 'RPC', 'srv#run')
+      assert.equal(profile.entryKind, 'rpc', 'the code facts may correct the kind')
+      assert.equal(profile.chain.length, 1, 'the code behind it is refreshed')
+
+      // A door a person put in by hand keeps the kind that person gave it.
+      store.saveProfile({
+        projectId: project.id,
+        method: 'JOB',
+        path: 'nightly.run',
+        title: 'nightly.run',
+        entryKind: 'job',
+        entrySource: 'human',
+        locked: true,
+      })
+      store.saveProfile({
+        projectId: project.id,
+        method: 'JOB',
+        path: 'nightly.run',
+        title: 'nightly.run',
+        entryKind: 'mq',
+        entrySource: 'rule',
+      })
+      const hand = store.getProfileByRoute(project.id, 'JOB', 'nightly.run')
+      assert.equal(hand.entryKind, 'job', "a person's word about the door stands")
+      assert.equal(hand.entrySource, 'human')
+    } finally {
+      close()
+    }
+  })
+
   it('forgets a project and everything written about it', () => {
     const { store, close } = freshStore()
     try {

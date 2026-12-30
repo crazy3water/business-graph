@@ -23,6 +23,8 @@ import type {
   ChainStep,
   CoverageState,
   DecisionCandidate,
+  EntryKind,
+  EntrySource,
   ProfileStatus,
   ProjectInfo,
   ProposalEntry,
@@ -34,6 +36,7 @@ import type {
   RuleKind,
   SourceRef,
 } from './protocol.js'
+import { ENTRY_KINDS } from './protocol.js'
 
 /** Stable id for a project, derived from its root path. */
 export function projectId(rootPath: string): string {
@@ -93,6 +96,18 @@ export interface SaveProfileInput {
   dataContract?: Record<string, unknown>
   coverage?: CoverageState
   sourceRefs?: SourceRef[]
+  /** What kind of boundary this entry is. */
+  entryKind?: EntryKind
+  /** Where the entry came from. */
+  entrySource?: EntrySource
+  /** A locked entry is never overwritten by the tool. */
+  locked?: boolean
+  /** Where the door is in the code. */
+  entryFile?: string
+  /** The line the door starts at. */
+  entryLine?: number
+  /** The name of the definition behind the door. */
+  entrySymbol?: string
 }
 
 /** Filters accepted by {@link KnowledgeStore.queryProfiles}. */
@@ -371,10 +386,26 @@ interface ProfileRow {
   created_at: number
   updated_at: number
   confirmed_at: number | null
+  entry_kind: string
+  entry_source: string
+  locked: number
+  entry_file: string | null
+  entry_line: number | null
+  entry_symbol: string | null
   project_name?: string
 }
 
 const DEFAULT_COVERAGE: CoverageState = { state: 'untested', rules: {} }
+
+/** Read the entry kind of a row, falling back to the HTTP default. */
+function asEntryKind(value: string): EntryKind {
+  return ENTRY_KINDS.includes(value as EntryKind) ? (value as EntryKind) : 'http'
+}
+
+/** Read the entry source of a row, falling back to the route index. */
+function asEntrySource(value: string): EntrySource {
+  return value === 'rule' || value === 'human' ? value : 'codegraph'
+}
 
 function parseJson<T>(raw: string | null | undefined, fallback: T): T {
   if (typeof raw !== 'string' || raw === '') return fallback
@@ -499,14 +530,35 @@ export class KnowledgeStore {
    * The profile is keyed by (project, method, path): re-saving the same route
    * updates the existing profile instead of piling up duplicates.
    */
-  saveProfile(input: SaveProfileInput): ProductEntry {
+  saveProfile(
+    input: SaveProfileInput,
+    options: { overwrite?: boolean } = {},
+  ): ProductEntry {
     const now = Date.now()
     const existing = this.db
       .prepare(
-        'SELECT id, created_at, status, confirmed_at FROM api_profiles WHERE project_id = ? AND method = ? AND path = ?',
+        `SELECT id, created_at, status, confirmed_at, locked, title, summary, product, rules,
+                entry_kind, entry_source, entry_file, entry_line, entry_symbol
+           FROM api_profiles
+          WHERE project_id = ? AND method = ? AND path = ?`,
       )
       .get(input.projectId, input.method, input.path) as
-      | { id: string; created_at: number; status: string; confirmed_at: number | null }
+      | {
+          id: string
+          created_at: number
+          status: string
+          confirmed_at: number | null
+          locked: number
+          title: string
+          summary: string
+          product: string
+          rules: string
+          entry_kind: string
+          entry_source: string
+          entry_file: string | null
+          entry_line: number | null
+          entry_symbol: string | null
+        }
       | undefined
 
     const id = existing?.id ?? randomUUID()
@@ -515,7 +567,12 @@ export class KnowledgeStore {
     const confirmedAt =
       status === 'confirmed' ? (existing?.confirmed_at ?? now) : existing?.confirmed_at ?? null
 
-    const rules = normalizeRules(input.rules ?? [])
+    // A locked entry keeps what a person wrote about the business. The code
+    // facts around it — the call chain, the branches — are still refreshed:
+    // they are what the code says today, not what somebody said about it.
+    const locked = existing?.locked === 1 && options.overwrite !== true
+
+    const rules = locked ? parseJson<BusinessRule[]>(existing?.rules ?? '[]', []) : normalizeRules(input.rules ?? [])
     const chain = input.chain ?? []
     const candidates = input.candidates ?? []
     const dependencies = input.dependencies ?? []
@@ -523,14 +580,27 @@ export class KnowledgeStore {
     const coverage = input.coverage ?? DEFAULT_COVERAGE
     const sourceRefs = input.sourceRefs ?? []
     const tags = input.tags ?? []
+    // What kind of door this is, is a fact about the code — unless a person
+    // put the door in by hand, in which case their word about it stands.
+    const byHand = asEntrySource(existing?.entry_source ?? 'codegraph') === 'human'
+    const entryKind =
+      locked && byHand ? asEntryKind(existing?.entry_kind ?? 'http') : (input.entryKind ?? 'http')
+    const entrySource = locked && byHand
+      ? asEntrySource(existing?.entry_source ?? 'codegraph')
+      : (input.entrySource ?? 'codegraph')
+    const isLocked = input.locked ?? existing?.locked === 1
+    const entryFile = input.entryFile ?? existing?.entry_file ?? null
+    const entryLine = input.entryLine ?? existing?.entry_line ?? null
+    const entrySymbol = input.entrySymbol ?? existing?.entry_symbol ?? null
 
     this.db
       .prepare(
         `INSERT INTO api_profiles (
            id, project_id, method, path, operation_id, title, summary, product,
            tags, status, rules, chain, candidates, dependencies, data_contract,
-           coverage, source_refs, created_at, updated_at, confirmed_at
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+           coverage, source_refs, created_at, updated_at, confirmed_at,
+           entry_kind, entry_source, locked, entry_file, entry_line, entry_symbol
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(project_id, method, path) DO UPDATE SET
            operation_id = excluded.operation_id,
            title = excluded.title,
@@ -546,7 +616,13 @@ export class KnowledgeStore {
            coverage = excluded.coverage,
            source_refs = excluded.source_refs,
            updated_at = excluded.updated_at,
-           confirmed_at = excluded.confirmed_at`,
+           confirmed_at = excluded.confirmed_at,
+           entry_kind = excluded.entry_kind,
+           entry_source = excluded.entry_source,
+           locked = excluded.locked,
+           entry_file = excluded.entry_file,
+           entry_line = excluded.entry_line,
+           entry_symbol = excluded.entry_symbol`,
       )
       .run(
         id,
@@ -554,9 +630,9 @@ export class KnowledgeStore {
         input.method,
         input.path,
         input.operationId ?? '',
-        input.title ?? '',
-        input.summary ?? '',
-        input.product ?? '',
+        locked ? (existing?.title ?? '') : (input.title ?? ''),
+        locked ? (existing?.summary ?? '') : (input.summary ?? ''),
+        locked ? (existing?.product ?? '') : (input.product ?? ''),
         JSON.stringify(tags),
         status,
         JSON.stringify(rules),
@@ -569,6 +645,12 @@ export class KnowledgeStore {
         createdAt,
         now,
         confirmedAt,
+        entryKind,
+        entrySource,
+        isLocked ? 1 : 0,
+        entryFile,
+        entryLine,
+        entrySymbol,
       )
 
     this.syncEvidence(id, rules)
@@ -1196,6 +1278,12 @@ export class KnowledgeStore {
       sourceRefs: parseJson<SourceRef[]>(row.source_refs, []),
       createdAt: row.created_at,
       confirmedAt: row.confirmed_at,
+      entryKind: asEntryKind(row.entry_kind),
+      entrySource: asEntrySource(row.entry_source),
+      locked: row.locked === 1,
+      entryFile: row.entry_file ?? undefined,
+      entryLine: row.entry_line ?? undefined,
+      entrySymbol: row.entry_symbol ?? undefined,
     }
   }
 

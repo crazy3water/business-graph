@@ -79,6 +79,96 @@ describe('reading the words', () => {
   })
 })
 
+describe('the doors of a repository', () => {
+  /**
+   * A CodeGraph that answers just enough for the doors to be found.
+   */
+  function fakeCodeGraph(name) {
+    const path = join(temporary, name)
+    writeFileSync(
+      path,
+      [
+        '#!/bin/sh',
+        'case "$1" in',
+        '  status) echo \'{"initialized":true,"nodesByKind":{"route":0},"languages":["py"]}\' ;;',
+        '  callees) echo \'{"targets":[],"callees":[]}\' ;;',
+        '  *) echo \'{}\' ;;',
+        'esac',
+        '',
+      ].join('\n'),
+    )
+    chmodSync(path, 0o755)
+    return path
+  }
+
+  it('puts a door in by hand — that is how a chain begins', async () => {
+    const repo = join(temporary, 'repo-door')
+    mkdirSync(join(repo, 'app/jobs'), { recursive: true })
+    writeFileSync(
+      join(repo, 'app/jobs/nightly.py'),
+      ['def run():', '    return 1', ''].join('\n'),
+    )
+
+    const result = await cli([
+      'boundary',
+      'new',
+      '--kind',
+      'job',
+      '--identity',
+      'nightly.run',
+      '--file',
+      'app/jobs/nightly.py',
+      '--line',
+      '1',
+      '--chain',
+      '夜班管道',
+      '--project',
+      repo,
+      '--codegraph-bin',
+      fakeCodeGraph('cg-door'),
+    ])
+    assert.equal(result.code, 0, result.err)
+    assert.match(result.out, /door added: JOB nightly\.run/)
+    assert.match(result.out, /chain: 夜班管道/)
+  })
+
+  it('finds the doors the rules point at', async () => {
+    const repo = join(temporary, 'repo-scan')
+    mkdirSync(join(repo, 'app/rpc'), { recursive: true })
+    writeFileSync(
+      join(repo, 'app/rpc/order_service.py'),
+      ['@RPC', 'class OrderService:', '    def create(self):', '        return 1', ''].join('\n'),
+    )
+    mkdirSync(join(repo, '.business-graph'), { recursive: true })
+    writeFileSync(
+      join(repo, '.business-graph/boundaries.yaml'),
+      [
+        'rules:',
+        '  - name: rpc-classes',
+        '    kind: rpc',
+        '    scope: class',
+        '    match:',
+        '      annotations: ["@RPC"]',
+        '      path: "**/rpc/**"',
+        '    identity: "{class}"',
+        '    chain: "订单"',
+        '',
+      ].join('\n'),
+    )
+
+    const result = await cli([
+      'boundary',
+      'scan',
+      '--project',
+      repo,
+      '--codegraph-bin',
+      fakeCodeGraph('cg-scan'),
+    ])
+    assert.equal(result.code, 0, result.err)
+    assert.match(result.out, /1 door\(s\) found/)
+  })
+})
+
 describe('reading a whole project', () => {
   it('walks every entry of the index in one call', async () => {
     const fake = join(temporary, 'fake-codegraph')

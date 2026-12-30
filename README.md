@@ -95,6 +95,31 @@ The rule says: in the files that look like this, the symbols that carry this ann
 boundaries of this kind. The tool reads the file; it writes it when you ask it to. The file lives in
 the repository, so it is reviewed, versioned and shipped with the code it describes.
 
+Two commands put the doors into the graph:
+
+```bash
+business-graph boundary scan          # read the rules, find the doors, write them down
+business-graph boundary scan --dry-run # look, write nothing
+```
+
+A door that a rule found keeps the name and the chain the rule gave it. A door a person wrote
+down is never renamed by a later scan — only the code behind it is refreshed.
+
+### A door nobody can point at with a rule
+
+A rule only finds doors whose shape the code already wears: a decorator, an annotation. A business
+knows its doors in another way — somebody says "this is where the message comes in". Putting one
+in by hand is not a lookup, it is **the beginning of a chain**:
+
+```bash
+business-graph boundary new --kind job \
+  --identity nightly.pipeline --file backend/app/jobs/nightly.py --line 192 \
+  --chain 盘后管道 --title 盘后同步管道
+```
+
+The door gets its name, its place in a chain, and the call chain CodeGraph knows behind it. A later
+scan refreshes the code behind it but never renames it.
+
 ## The business chain
 
 A product is rarely one endpoint. It is a line of work: read the rules, decide, place the order.
@@ -260,6 +285,9 @@ business-graph describe --method GET --path /api/alerts \
 business-graph boundary list                        # the doors CodeGraph does not know
 business-graph boundary add --name rpc-classes --kind rpc \
   --annotation '@RPC' --glob '**/rpc/**' --scope class --chain 订单
+business-graph boundary scan                       # find the doors the rules point at
+business-graph boundary new --kind job --identity nightly.pipeline \
+  --file backend/app/jobs/nightly.py --line 192 --chain 盘后管道
 business-graph chains                                   # the business chains of the project
 business-graph chain 监控规则                           # one chain: its steps, seams and gaps
 business-graph seams                                    # the pairs that look like one thing
