@@ -58,6 +58,29 @@ export function resolveBinary(explicit?: string, env: NodeJS.ProcessEnv = proces
 }
 
 /**
+ * How long one CLI call may take.
+ *
+ * A large project makes the CLI slow: reading the index of a repository with
+ * thousands of files takes tens of seconds. The default is a minute, and it
+ * can be raised for a repository that needs more — the environment variable
+ * `CODEGRAPH_TIMEOUT_MS` and the `--codegraph-timeout` flag exist for that.
+ */
+export function resolveTimeout(
+  explicit?: number,
+  env: NodeJS.ProcessEnv = process.env,
+): number {
+  if (typeof explicit === 'number' && Number.isFinite(explicit) && explicit > 0) {
+    return Math.floor(explicit)
+  }
+  const fromEnv = Number.parseInt(env.CODEGRAPH_TIMEOUT_MS?.trim() ?? '', 10)
+  if (Number.isFinite(fromEnv) && fromEnv > 0) return fromEnv
+  return DEFAULT_TIMEOUT_MS
+}
+
+/** The default limit for one CLI call. */
+export const DEFAULT_TIMEOUT_MS = 60_000
+
+/**
  * Work out how to start the CLI.
  */
 export function planSpawn(binary: string, args: string[], options: PlanOptions = {}): SpawnPlan {

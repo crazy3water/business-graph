@@ -149,6 +149,8 @@ const VALUE_FLAGS = new Set([
   'actor',
   'candidates',
   'chain',
+  'codegraph-bin',
+  'codegraph-timeout',
   'contains',
   'decision',
   'depth',
@@ -272,6 +274,7 @@ function openContext(options: CliOptions, flags: Flags): Context {
   const store = new KnowledgeStore(database.db)
   const codeGraph = new CodeGraph({
     binary: flagString(flags, 'codegraph-bin'),
+    timeoutMs: flagNumber(flags, 'codegraph-timeout'),
     logger: { warn: (message) => options.stderr(`${message}\n`) },
   })
   return {
@@ -1392,6 +1395,7 @@ function printHelp(options: CliOptions): void {
       '  --project <path>    仓库路径',
       '  --json              以 JSON 输出',
       '  --codegraph-bin <p> CodeGraph 可执行文件（默认 $CODEGRAPH_BIN，或 PATH 上的 codegraph）',
+      '  --codegraph-timeout <ms> 单次 CodeGraph 调用上限（默认 60000，或 $CODEGRAPH_TIMEOUT_MS）',
       '',
       `规则类型：${RULE_KINDS.join(' / ')}`,
       '',

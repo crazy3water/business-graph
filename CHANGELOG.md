@@ -7,6 +7,37 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.2] - 2026-12-30
+
+The flags that point at CodeGraph now read their value.
+
+### Fixed
+
+- **`--codegraph-bin` and `--codegraph-timeout` take a value** — written with a
+  space (`--codegraph-timeout 90000`) the value was dropped and the flag was
+  taken as a switch, so the setting silently did nothing. The `--name=value`
+  form always worked.
+
+## [0.2.1] - 2026-12-30
+
+A large project makes the CodeGraph CLI slow, and the limit was too close.
+
+### Changed
+
+- **One CLI call may take a minute** — the limit was thirty seconds, which a
+  repository with a large index could reach on a normal call. The limit can
+  also be set with `CODEGRAPH_TIMEOUT_MS` or `--codegraph-timeout`.
+- **A call that runs out of time says so** — the error names the seconds it
+  waited and points at the setting that raises the limit, instead of reporting
+  a bare failure.
+
+### Fixed
+
+- **The CodeGraph CLI starts on Windows** — npm installs it as `codegraph.cmd`,
+  which Node cannot run directly, and there is no `codegraph.exe`; the tool
+  now starts the JavaScript entry of the installed package with its own Node.
+  `CODEGRAPH_BIN` and `--codegraph-bin` point at an unusual installation.
+
 ## [0.2.0] - 2026-12-30
 
 The business chain: what the entries of one product look like when they are

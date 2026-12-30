@@ -16,6 +16,9 @@ import {
   findCodeGraphEntry,
   planSpawn,
   resolveBinary,
+  resolveTimeout,
+  DEFAULT_TIMEOUT_MS,
+  describeFailure,
 } from '../lib/index.js'
 
 /**
@@ -44,6 +47,45 @@ describe('resolveBinary', () => {
 
   it('falls back to the plain name', () => {
     assert.equal(resolveBinary(undefined, {}), 'codegraph')
+  })
+})
+
+describe('resolveTimeout', () => {
+  it('gives a large project a minute by default', () => {
+    assert.equal(resolveTimeout(undefined, {}), 60_000)
+    assert.equal(DEFAULT_TIMEOUT_MS, 60_000)
+  })
+
+  it('prefers the explicit value', () => {
+    assert.equal(resolveTimeout(120_000, { CODEGRAPH_TIMEOUT_MS: '90000' }), 120_000)
+  })
+
+  it('reads the environment', () => {
+    assert.equal(resolveTimeout(undefined, { CODEGRAPH_TIMEOUT_MS: '90000' }), 90_000)
+  })
+
+  it('ignores a value that makes no sense', () => {
+    assert.equal(resolveTimeout(undefined, { CODEGRAPH_TIMEOUT_MS: 'soon' }), 60_000)
+    assert.equal(resolveTimeout(undefined, { CODEGRAPH_TIMEOUT_MS: '0' }), 60_000)
+    assert.equal(resolveTimeout(-1, {}), 60_000)
+  })
+})
+
+describe('describeFailure', () => {
+  it('says what to do when the CLI is missing', () => {
+    const detail = describeFailure({ code: 'ENOENT' }, 'codegraph')
+    assert.match(detail, /npm i -g @colbymchenry\/codegraph/)
+    assert.match(detail, /CODEGRAPH_BIN/)
+  })
+
+  it('says what to do when the CLI was stopped for time', () => {
+    const detail = describeFailure({ killed: true, signal: 'SIGTERM' }, 'codegraph', 60_000)
+    assert.match(detail, /60s/)
+    assert.match(detail, /CODEGRAPH_TIMEOUT_MS/)
+  })
+
+  it('has nothing to say about an ordinary failure', () => {
+    assert.equal(describeFailure({ code: 1, message: 'boom' }, 'codegraph'), undefined)
   })
 })
 

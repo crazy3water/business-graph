@@ -6,7 +6,7 @@
  * tool that answers the wrong question is worse than one that stays silent.
  */
 import assert from 'node:assert/strict'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, describe, it } from 'node:test'
@@ -59,5 +59,22 @@ describe('reading the words', () => {
   it('reads a value flag as a value', async () => {
     const result = await cli(['version', '--home', temporary])
     assert.equal(result.code, 0)
+  })
+
+  it('reads the CodeGraph flags as values', async () => {
+    const slow = join(temporary, 'slow-codegraph')
+    writeFileSync(slow, '#!/bin/sh\nsleep 5\n')
+    chmodSync(slow, 0o755)
+    const result = await cli([
+      'catalog',
+      '--project',
+      temporary,
+      '--codegraph-bin',
+      slow,
+      '--codegraph-timeout',
+      '300',
+    ])
+    assert.match(result.err, /stopped after 300ms/)
+    assert.match(result.err, /CODEGRAPH_TIMEOUT_MS/)
   })
 })

@@ -19,7 +19,7 @@ import { execFile } from 'node:child_process'
 import { accessSync, constants, existsSync } from 'node:fs'
 import { dirname, isAbsolute, resolve } from 'node:path'
 
-import { planSpawn, resolveBinary } from './spawn.js'
+import { planSpawn, resolveBinary, resolveTimeout } from './spawn.js'
 
 /** One route as CodeGraph knows it. */
 export interface CodeGraphRoute {
@@ -101,7 +101,6 @@ export interface CodeGraphOptions {
   logger?: { warn?: (message: string) => void }
 }
 
-const DEFAULT_TIMEOUT_MS = 30_000
 const DEFAULT_CACHE_TTL_MS = 60_000
 
 interface CacheEntry {
@@ -122,7 +121,7 @@ export class CodeGraph {
 
   constructor(options: CodeGraphOptions = {}) {
     this.binary = resolveBinary(options.binary)
-    this.timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS
+    this.timeoutMs = resolveTimeout(options.timeoutMs)
     this.cacheTtlMs = options.cacheTtlMs ?? DEFAULT_CACHE_TTL_MS
     this.logger = options.logger
   }
@@ -265,7 +264,11 @@ export class CodeGraph {
         },
         (error, stdout, stderr) => {
           if (error) {
-            const detail = (stderr || '').trim() || describeFailure(error, this.binary)
+            const detail =
+              describeFailure(error, this.binary, this.timeoutMs) ||
+              (stderr || '').trim() ||
+              error.message ||
+              'the CLI could not be started'
             reject(new Error(`codegraph ${args[0]} failed: ${detail}`))
             return
           }
@@ -318,7 +321,24 @@ function numberOf(value: unknown): number {
  * against a bare `codegraph`. The message says which of the two it is
  * instead of repeating ENOENT.
  */
-function describeFailure(error: { code?: string | number | null; message?: string }, binary: string): string {
+export function describeFailure(
+  error: {
+    code?: string | number | null
+    message?: string
+    killed?: boolean
+    signal?: string | null
+  },
+  binary: string,
+  timeoutMs?: number,
+): string | undefined {
+  if (error.killed && error.signal) {
+    const limit = timeoutMs ?? 0
+    const shown = limit >= 1000 ? `${Math.round(limit / 1000)}s` : `${limit}ms`
+    return (
+      `the CLI was stopped after ${shown} without finishing. A very large project ` +
+      'needs more time: raise the limit with CODEGRAPH_TIMEOUT_MS or --codegraph-timeout.'
+    )
+  }
   if (error.code === 'ENOENT') {
     return (
       `the CLI "${binary}" was not found. Install it with ` +
@@ -332,7 +352,7 @@ function describeFailure(error: { code?: string | number | null; message?: strin
       'JavaScript entry of the package instead.'
     )
   }
-  return error.message ?? 'the CLI could not be started'
+  return undefined
 }
 
 /**

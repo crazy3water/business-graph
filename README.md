@@ -216,7 +216,7 @@ a person can write the sentence again in that person's language:
 npm i -g business-graph
 
 # the foundation: CodeGraph reads the code, this tool reads the index
-npm i -g @colbycode/codegraph
+npm i -g @colbymchenry/codegraph
 
 # index the repository you want to analyse (run inside it)
 cd /path/to/your-repo && codegraph init
@@ -226,6 +226,23 @@ The package is on [npm](https://www.npmjs.com/package/business-graph) and on
 [GitHub](https://github.com/crazy3water/business-graph). In China the npm mirror is the default; it
 picks a new release up within minutes — ask it to catch up with `curl -X PUT
 https://registry.npmmirror.com/business-graph/sync`.
+
+### Talking to CodeGraph
+
+The CLI is found on the `PATH` by the name `codegraph`. Two settings move it:
+
+| Setting | What it does |
+| --- | --- |
+| `CODEGRAPH_BIN` | The CLI to run, when it is not on the `PATH` (or is somewhere else). `--codegraph-bin` says the same for one command. |
+| `CODEGRAPH_TIMEOUT_MS` | How long one call may take. The default is 60 seconds; `--codegraph-timeout` says the same for one command. |
+
+A large repository makes the CLI slow — reading its index can take tens of seconds — so the limit
+belongs to the project, not to the tool. When a call runs out of time, the error says how long it
+waited and which setting to raise.
+
+On Windows the CLI is installed as `codegraph.cmd`, which Node cannot run directly, and there is no
+`codegraph.exe`; the tool starts the JavaScript entry of the installed package with its own Node
+instead, and `CODEGRAPH_BIN` remains the way out for an unusual installation.
 
 ## Use it from the command line
 
