@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.8.1] - 2026-12-31
+
+### Fixed
+
+- **`moduleOf` is exported** — the helper that reads the lane of a step off
+  the file the code lives in is part of the library now, not only of the
+  page.
+
 ## [0.8.0] - 2026-12-31
 
 A chain can be read three ways, and a person can join the chains by hand.

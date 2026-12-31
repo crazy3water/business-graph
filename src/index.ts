@@ -65,6 +65,7 @@ export {
   chainId,
   collectFacts,
   findRelations,
+  moduleOf,
   orderEntries,
   proposeStepCommand,
 } from './chain.js'
