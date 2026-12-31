@@ -48,6 +48,16 @@ export interface BoundaryRule {
     path?: string
     /** A glob for the symbol names the rule applies to. */
     symbol?: string
+    /**
+     * A glob for the interface a class implements.
+     *
+     * A lot of doors are not marked at all: they are the methods of a class
+     * that implements a known interface — an RPC port, a job contract, a
+     * handler SPI. The glob is matched against the name of the implemented
+     * type, both as it is written and by its last part, so `OrderPort` and
+     * `com.example.spi.OrderPort` both find `implements com.example.spi.OrderPort`.
+     */
+    implements?: string
   }
   /** How the boundary is named, e.g. `{package}.{class}#{method}`. */
   identity?: string
@@ -108,6 +118,7 @@ export function describeBoundaryRule(rule: BoundaryRule): string {
   if (annotations.length > 0) parts.push(`annotations: ${annotations.join(', ')}`)
   if (rule.match?.path) parts.push(`path: ${rule.match.path}`)
   if (rule.match?.symbol) parts.push(`symbol: ${rule.match.symbol}`)
+  if (rule.match?.implements) parts.push(`implements: ${rule.match.implements}`)
   if (rule.scope) parts.push(`scope: ${rule.scope}`)
   if (rule.identity) parts.push(`identity: ${rule.identity}`)
   if (rule.chain) parts.push(`chain: ${rule.chain}`)
@@ -143,6 +154,7 @@ function toRule(value: unknown, index: number, path: string): BoundaryRule {
     }
     if (typeof match.path === 'string') rule.match.path = match.path
     if (typeof match.symbol === 'string') rule.match.symbol = match.symbol
+    if (typeof match.implements === 'string') rule.match.implements = match.implements
   }
   if (typeof value.identity === 'string') rule.identity = value.identity
   if (typeof value.chain === 'string') rule.chain = value.chain
@@ -175,13 +187,15 @@ export function renderRules(rules: BoundaryRule[]): string {
     const annotations = rule.match?.annotations ?? []
     const hasPath = Boolean(rule.match?.path)
     const hasSymbol = Boolean(rule.match?.symbol)
-    if (annotations.length > 0 || hasPath || hasSymbol) {
+    const hasImplements = Boolean(rule.match?.implements)
+    if (annotations.length > 0 || hasPath || hasSymbol || hasImplements) {
       lines.push('    match:')
       if (annotations.length > 0) {
         lines.push(`      annotations: [${annotations.map((item) => quote(item)).join(', ')}]`)
       }
       if (hasPath) lines.push(`      path: ${quote(rule.match!.path!)}`)
       if (hasSymbol) lines.push(`      symbol: ${quote(rule.match!.symbol!)}`)
+      if (hasImplements) lines.push(`      implements: ${quote(rule.match!.implements!)}`)
     }
     if (rule.identity) lines.push(`    identity: ${quote(rule.identity)}`)
     if (rule.chain) lines.push(`    chain: ${quote(rule.chain)}`)

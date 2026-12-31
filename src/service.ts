@@ -61,6 +61,8 @@ export interface BoundaryScanOptions {
   depth?: number
   /** How many files the scan may read. */
   maxFiles?: number
+  /** How many doors one rule may find. */
+  maxPerRule?: number
 }
 
 /** A door a person puts in by hand. */
@@ -109,6 +111,8 @@ export interface BoundaryScanOptions {
   depth?: number
   /** How many files are read at most. */
   maxFiles?: number
+  /** How many doors one rule may find. */
+  maxPerRule?: number
 }
 
 /** Options of the service. */
@@ -1027,7 +1031,21 @@ export class GraphService {
     const project = await this.project(root)
     const warnings: string[] = []
     const rules = this.readBoundaryRules(root, warnings)
-    const candidates = scanBoundaries(root, rules, { maxFiles: options.maxFiles })
+    const candidates = scanBoundaries(root, rules, {
+      maxFiles: options.maxFiles,
+      maxPerRule: options.maxPerRule,
+      onLimit: (hit) => {
+        if (hit.kind === 'files') {
+          warnings.push(
+            `the scan stopped after ${hit.limit} file(s) — raise the limit with --max-files if the repository is bigger.`,
+          )
+          return
+        }
+        warnings.push(
+          `the rule "${hit.rule}" found ${hit.limit} door(s) and stopped there — raise the limit with --max-per-rule to see the rest.`,
+        )
+      },
+    })
     const seen = new Set<string>()
     const unique = candidates.filter((candidate) => {
       const key = `${candidate.kind}:${candidate.identity}`

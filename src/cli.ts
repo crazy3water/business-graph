@@ -169,12 +169,15 @@ const VALUE_FLAGS = new Set([
   'from-path',
   'home',
   'identity',
+  'implements',
   'host',
   'items',
   'kind',
   'label',
   'limit',
   'line',
+  'max-files',
+  'max-per-rule',
   'method',
   'name',
   'note',
@@ -1548,6 +1551,8 @@ async function commandBoundary(
       const result = await service.scanBoundaries(root, {
         write: !flagBoolean(flags, 'dry-run'),
         depth: flagNumber(flags, 'depth'),
+        maxFiles: flagNumber(flags, 'max-files'),
+        maxPerRule: flagNumber(flags, 'max-per-rule'),
       })
       const lines = result.candidates.map((candidate) => describeCandidate(candidate))
       const head =
@@ -1559,7 +1564,7 @@ async function commandBoundary(
             (flagBoolean(flags, 'dry-run')
               ? '  (dry run: nothing was written)'
               : `  ·  ${result.written} written, ${result.kept} keep the name a person gave them`)
-      emit(context, options, [head, ...lines].join('\n'), result)
+      emit(context, options, [head, ...lines, ...result.warnings.map((w) => `! ${w}`)].join('\n'), result)
       return 0
     }
 
@@ -1648,9 +1653,10 @@ async function commandBoundary(
 /**
  * The rules that say how a door looks.
  *
- * A rule is a shape in the code: an annotation, a path, a symbol. It is
- * written into `.business-graph/boundaries.yaml` of the repository, so it is
- * reviewed and shipped with the code it describes.
+ * A rule is a shape in the code: an annotation, a path, a symbol, an
+ * interface a class implements. It is written into
+ * `.business-graph/boundaries.yaml` of the repository, so it is reviewed and
+ * shipped with the code it describes.
  */
 async function commandBoundaryRule(
   options: CliOptions,
@@ -1678,7 +1684,7 @@ async function commandBoundaryRule(
     const kind = flagString(flags, 'kind')
     if (!name || !kind) {
       throw new Error(
-        'usage: business-graph boundary rule add --name <name> --kind http|rpc|mq|job|other [--annotation <a> ...] [--glob <pattern>] [--symbol <pattern>] [--scope class|method] [--identity <template>] [--chain <name>] [--title <text>]',
+        'usage: business-graph boundary rule add --name <name> --kind http|rpc|mq|job|other [--annotation <a> ...] [--glob <pattern>] [--symbol <pattern>] [--implements <interface>] [--scope class|method] [--identity <template>] [--chain <name>] [--title <text>]',
       )
     }
     const rules = loadBoundaryRules(root)
@@ -1689,11 +1695,13 @@ async function commandBoundaryRule(
     const annotations = flagList(flags, 'annotation') ?? []
     const glob = flagString(flags, 'glob')
     const symbol = flagString(flags, 'symbol')
-    if (annotations.length > 0 || glob || symbol) {
+    const implementsGlob = flagString(flags, 'implements')
+    if (annotations.length > 0 || glob || symbol || implementsGlob) {
       rule.match = {}
       if (annotations.length > 0) rule.match.annotations = annotations
       if (glob) rule.match.path = glob
       if (symbol) rule.match.symbol = symbol
+      if (implementsGlob) rule.match.implements = implementsGlob
     }
     const scope = flagString(flags, 'scope')
     if (scope === 'class' || scope === 'method') rule.scope = scope
@@ -1974,11 +1982,12 @@ function printHelp(options: CliOptions): void {
       '  boundary rule list                   列出边界规则（RPC / MQ / 定时任务）',
       '  boundary rule add --name <n> --kind rpc|mq|job|http \\',
       '           [--annotation <a> ...] [--glob <pattern>] [--symbol <pattern>] \\',
-      '           [--scope class|method] [--identity <模板>] [--chain <链名>]',
-      '           [--title <名字>]',
+      '           [--implements <接口>] [--scope class|method] [--identity <模板>] \\',
+      '           [--chain <链名>] [--title <名字>]',
       '                                        写一条规则：这个形状的代码就是一个门',
       '  boundary rule rm <name>              删掉一条规则',
       '  boundary scan [--dry-run] [--depth <n>]',
+      '           [--max-files <n>] [--max-per-rule <n>]',
       '                                        按规则找门：把找到的入口写进图里',
       '  boundary add --kind rpc|mq|job|other --identity <id> --file <path>',
       '           [--line <n>] [--symbol <name>] [--chain <链名>] [--title <名字>]',

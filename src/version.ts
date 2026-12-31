@@ -11,4 +11,4 @@
  * version are separate numbers — they say how the *data* is shaped, not how
  * the *tool* behaves.
  */
-export const CORE_VERSION = '0.6.1'
+export const CORE_VERSION = '0.7.0'

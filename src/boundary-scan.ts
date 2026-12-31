@@ -51,7 +51,25 @@ export interface ScanOptions {
   maxPerRule?: number
   /** Files larger than this are not read. */
   maxFileSize?: number
+  /** Told when a limit cut the scan short, so the tool can say so. */
+  onLimit?: (hit: LimitHit) => void
 }
+
+/** A limit that cut the scan short. */
+export interface LimitHit {
+  /** Which limit it was. */
+  kind: 'files' | 'per-rule'
+  /** The number that was reached. */
+  limit: number
+  /** The rule that ran out of room, when it was one rule. */
+  rule?: string
+}
+
+/** How many files a scan reads when nobody says otherwise. */
+export const DEFAULT_MAX_FILES = 20000
+
+/** How many doors one rule may find when nobody says otherwise. */
+export const DEFAULT_MAX_PER_RULE = 1000
 
 /** Directories that hold no doors and are never worth reading. */
 const SKIP_DIRS = new Set([
@@ -62,6 +80,7 @@ const SKIP_DIRS = new Set([
   '.vscode',
   '.codegraph',
   '.business-graph',
+  '.coverage',
   '.mypy_cache',
   '.pytest_cache',
   '.ruff_cache',
@@ -73,7 +92,6 @@ const SKIP_DIRS = new Set([
   'bower_components',
   'dist',
   'build',
-  'out',
   'target',
   'coverage',
   'vendor',
@@ -128,9 +146,19 @@ const CLASS_RE =
   /^\s*(?:export\s+)?(?:public\s+|private\s+|protected\s+|internal\s+|static\s+|final\s+|abstract\s+|sealed\s+|partial\s+|data\s+)*(?:class|struct|interface|enum|trait|object)\s+([A-Za-z_][\w]*)/
 const PY_DEF_RE = /^\s*(?:async\s+)?def\s+([A-Za-z_][\w]*)/
 const GO_FUNC_RE = /^\s*func\s+(?:\([^)]*\)\s*)?([A-Za-z_][\w]*)/
-const FN_RE = /^\s*(?:export\s+)?(?:default\s+)?(?:async\s+)?(?:function|fn)\s+([A-Za-z_][\w]*)/
+const FN_RE = /^\s*(?:export\s+)?(?:pub\s+)?(?:default\s+)?(?:async\s+)?(?:function|fn)\s+([A-Za-z_][\w]*)/
+const KT_FUNC_RE =
+  /^\s*(?:(?:public|private|protected|internal|open|override|suspend|inline|operator|abstract)\s+)*fun\s+([A-Za-z_][\w]*)/
+/**
+ * A method as it is written in Java, C#, Kotlin, TypeScript or Go.
+ *
+ * The return type is written before the name — `public void save(Order o)`
+ * — and it is optional, because TypeScript may leave it out. The name is
+ * the word right before the parenthesis, and it is never a word of the
+ * language: `function`, `if` and `return` are not methods.
+ */
 const METHOD_RE =
-  /^\s*(?:(?:public|private|protected|internal|static|final|override|suspend|async|export|default|pub|open)\s+)*([A-Za-z_][\w]*)\s*\([^;{]*\)\s*(?::\s*[^{;]+)?\{/
+  /^\s*(?:(?:public|private|protected|internal|static|final|override|suspend|async|export|default|pub|open|inline|operator|abstract|readonly|sealed)\s+)*(?:[A-Za-z_][\w$.]*(?:\s*<[^<>;{}]*>)?(?:\s*\[\s*\])*\s+)?(?!(?:function|fn|fun|def|return|if|else|for|while|switch|case|catch|new|class|interface|enum|struct|trait|try|do|var|let|const)\b)([A-Za-z_][\w]*)\s*\([^;{]*\)\s*(?::\s*[^{;]+)?(?:\s+throws\s+[^{;]+)?\{/
 const PACKAGE_RE = /^\s*package\s+([A-Za-z_][\w.]*)/
 
 /**
@@ -144,23 +172,58 @@ export function scanBoundaries(
   rules: BoundaryRule[],
   options: ScanOptions = {},
 ): BoundaryCandidate[] {
-  const maxFiles = options.maxFiles ?? 5000
-  const maxPerRule = options.maxPerRule ?? 200
+  const maxFiles = options.maxFiles ?? DEFAULT_MAX_FILES
+  const maxPerRule = options.maxPerRule ?? DEFAULT_MAX_PER_RULE
   const maxFileSize = options.maxFileSize ?? 1_000_000
   if (rules.length === 0) return []
 
   const base = resolve(root)
-  const files = collectFiles(base, maxFiles)
+  const collected = collectFiles(base, maxFiles)
+  if (collected.truncated) {
+    options.onLimit?.({ kind: 'files', limit: maxFiles })
+  }
   const candidates: BoundaryCandidate[] = []
 
   for (const rule of rules) {
     const pathPattern = rule.match?.path ? globToRegExp(rule.match.path) : null
     const symbolPattern = rule.match?.symbol ? globToRegExp(rule.match.symbol) : null
+    const implementsPattern = rule.match?.implements ?? null
     const annotations = rule.match?.annotations ?? []
     const scope = rule.scope ?? 'method'
     let found = 0
 
-    for (const file of files) {
+    const add = (
+      definition: Definition,
+      className: string,
+      file: string,
+      packageName: string,
+    ): void => {
+      if (symbolPattern && !symbolPattern.test(definition.name)) return
+      const identity = expandIdentity(rule, {
+        symbol: definition.name,
+        className,
+        packageName,
+        file,
+        scope,
+      })
+      if (!identity) return
+      candidates.push({
+        rule: rule.name,
+        kind: rule.kind,
+        identity,
+        symbol: definition.name,
+        className,
+        file,
+        line: definition.line,
+        scope,
+        chain: rule.chain ?? '',
+        title: rule.title ?? identity,
+        summary: rule.summary ?? '',
+      })
+      found += 1
+    }
+
+    for (const file of collected.paths) {
       if (found >= maxPerRule) break
       if (pathPattern && !pathPattern.test(file)) continue
       const text = readText(join(base, file), maxFileSize)
@@ -168,40 +231,51 @@ export function scanBoundaries(
       const lines = text.split(/\r?\n/)
       const packageName = detectPackage(lines, file)
 
-      for (let index = 0; index < lines.length; index += 1) {
-        if (found >= maxPerRule) break
-        const line = lines[index]
-        if (annotations.length === 0) continue
-        if (!annotations.some((annotation) => line.includes(annotation))) continue
+      // Doors that an annotation marks.
+      if (annotations.length > 0) {
+        for (let index = 0; index < lines.length; index += 1) {
+          if (found >= maxPerRule) break
+          const line = lines[index]
+          if (!annotations.some((annotation) => line.includes(annotation))) continue
 
-        const definition = findDefinition(lines, index + 1, scope)
-        if (!definition) continue
-        if (symbolPattern && !symbolPattern.test(definition.name)) continue
-
-        const identity = expandIdentity(rule, {
-          symbol: definition.name,
-          className: definition.className,
-          packageName,
-          file,
-          scope,
-        })
-        if (!identity) continue
-
-        candidates.push({
-          rule: rule.name,
-          kind: rule.kind,
-          identity,
-          symbol: definition.name,
-          className: definition.className,
-          file,
-          line: definition.line,
-          scope,
-          chain: rule.chain ?? '',
-          title: rule.title ?? identity,
-          summary: rule.summary ?? '',
-        })
-        found += 1
+          const definition = findDefinition(lines, index + 1, scope)
+          if (!definition) continue
+          // A rule that names an interface wants the doors of the classes
+          // that implement it, and nothing else.
+          if (
+            implementsPattern &&
+            !enclosingClassImplements(lines, definition.line, implementsPattern)
+          ) {
+            continue
+          }
+          add(definition, definition.className, file, packageName)
+        }
       }
+
+      // Doors of the classes that implement an interface.
+      if (implementsPattern) {
+        for (const info of findImplementingClasses(lines, implementsPattern)) {
+          if (found >= maxPerRule) break
+          const definitions =
+            scope === 'class'
+              ? [{ name: info.name, className: info.name, line: info.line }]
+              : methodsOfClass(lines, info)
+          for (const definition of definitions) {
+            if (found >= maxPerRule) break
+            if (
+              annotations.length > 0 &&
+              !hasAnnotationAt(lines, definition.line, annotations)
+            ) {
+              continue
+            }
+            add(definition, info.name, file, packageName)
+          }
+        }
+      }
+    }
+
+    if (found >= maxPerRule) {
+      options.onLimit?.({ kind: 'per-rule', limit: maxPerRule, rule: rule.name })
     }
   }
 
@@ -235,6 +309,7 @@ export function findSymbolAtLine(text: string, line: number): Definition | null 
     const match =
       PY_DEF_RE.exec(lines[scan]) ??
       GO_FUNC_RE.exec(lines[scan]) ??
+      KT_FUNC_RE.exec(lines[scan]) ??
       FN_RE.exec(lines[scan]) ??
       METHOD_RE.exec(lines[scan])
     if (!match) continue
@@ -249,7 +324,7 @@ export function findSymbolAtLine(text: string, line: number): Definition | null 
 /* the files                                                           */
 /* ------------------------------------------------------------------ */
 
-function collectFiles(root: string, maxFiles: number): string[] {
+function collectFiles(root: string, maxFiles: number): { paths: string[]; truncated: boolean } {
   const out: string[] = []
   const stack: string[] = ['']
   while (stack.length > 0) {
@@ -273,10 +348,10 @@ function collectFiles(root: string, maxFiles: number): string[] {
       }
       if (!entry.isFile()) continue
       out.push(relativePath)
-      if (out.length >= maxFiles) return out
+      if (out.length >= maxFiles) return { paths: out, truncated: true }
     }
   }
-  return out
+  return { paths: out, truncated: false }
 }
 
 function readText(path: string, maxFileSize: number): string | null {
@@ -287,6 +362,218 @@ function readText(path: string, maxFileSize: number): string | null {
   } catch {
     return null
   }
+}
+
+/* ------------------------------------------------------------------ */
+/* the interface a class implements                                    */
+/* ------------------------------------------------------------------ */
+
+/** One class that says what it implements. */
+interface ClassInfo {
+  /** The name of the class. */
+  name: string
+  /** 1-based line of the declaration. */
+  line: number
+  /** The indentation of the declaration. */
+  indent: number
+}
+
+/**
+ * The classes of a file that implement the wanted interface.
+ *
+ * "Implements" is written differently in every language, and the rule only
+ * cares about the name: `implements A, B` in Java and TypeScript, `extends`
+ * plus `implements` in PHP, `: IBar` in C# and Kotlin, `(Base)` in Python.
+ * All of them are read the same way — what is left is the name of the type.
+ */
+function findImplementingClasses(lines: string[], pattern: string): ClassInfo[] {
+  const out: ClassInfo[] = []
+  for (let index = 0; index < lines.length; index += 1) {
+    const line = lines[index] ?? ''
+    const classMatch = CLASS_RE.exec(line)
+    if (!classMatch) continue
+    const names = implementedNames(line)
+    if (!names.some((name) => matchesImplements(pattern, name))) continue
+    out.push({
+      name: classMatch[1],
+      line: index + 1,
+      indent: indentationOf(line),
+    })
+  }
+  return out
+}
+
+/**
+ * The types a class declaration says it implements.
+ */
+function implementedNames(line: string): string[] {
+  // Java, TypeScript, Kotlin (with `:`), PHP: `implements A, B`.
+  const implementsMatch = /\bimplements\s+([^{]+)/i.exec(line)
+  if (implementsMatch) return splitTypeList(implementsMatch[1])
+
+  // Python: `class Handler(Base, metaclass=Meta):` — the bases are the
+  // interfaces it takes on. A Kotlin constructor takes parentheses too, but
+  // what is written in them is `name: Type`, not a list of bases.
+  const pythonMatch = /^\s*class\s+[A-Za-z_]\w*\s*\(([^)]*)\)/.exec(line)
+  if (pythonMatch && !pythonMatch[1].includes(':')) {
+    return splitTypeList(pythonMatch[1]).filter((name) => !name.includes('='))
+  }
+
+  // C# and Kotlin: `class Handler : IHandler`.
+  const colon = colonOutsideParens(line)
+  if (colon >= 0) return splitTypeList(line.slice(colon + 1))
+
+  return []
+}
+
+/**
+ * Split a list of types into single names.
+ *
+ * Generics and arguments are dropped: `IHandler<T>` is `IHandler`, and
+ * `IHandler()` is `IHandler`.
+ */
+function splitTypeList(text: string): string[] {
+  return text
+    .split(',')
+    .map((part) => part.trim())
+    .map((part) => part.replace(/[{}].*$/, '').trim())
+    .map((part) => part.replace(/<.*$/, '').trim())
+    .map((part) => part.replace(/\(.*$/, '').trim())
+    .map((part) => part.replace(/^new\s+/, '').trim())
+    .filter((part) => part.length > 0)
+}
+
+/**
+ * Does a type name answer to the pattern?
+ *
+ * The pattern is matched against the name as it is written and against its
+ * last part, so `OrderPort` finds `com.example.spi.OrderPort` and
+ * `com.example.spi.OrderPort` finds `OrderPort`. A pattern with a `*` in it
+ * is matched as a glob.
+ */
+function matchesImplements(pattern: string, name: string): boolean {
+  const simple = name.split('.').pop() ?? name
+  if (pattern.includes('*')) {
+    const glob = globToRegExp(pattern)
+    return glob.test(name) || glob.test(simple)
+  }
+  const wanted = pattern.split('.').pop() ?? pattern
+  return wanted === simple
+}
+
+/**
+ * The colon that starts the list of base types, if there is one.
+ *
+ * A colon inside the parentheses of a constructor does not count: in Kotlin
+ * `class Handler(val id: String) : IHandler` the list starts after the
+ * closing parenthesis.
+ */
+function colonOutsideParens(line: string): number {
+  let depth = 0
+  for (let index = 0; index < line.length; index += 1) {
+    const char = line[index]
+    if (char === '(') depth += 1
+    else if (char === ')') depth -= 1
+    else if (char === ':' && depth === 0) return index
+  }
+  return -1
+}
+
+/**
+ * The methods of a class that a person may call.
+ *
+ * The ones that are not part of the contract are left out: private methods,
+ * names that begin with an underscore, and the constructors — a door is
+ * something somebody else opens.
+ */
+function methodsOfClass(lines: string[], info: ClassInfo): Definition[] {
+  const bodyIndent = bodyIndentOf(lines, info)
+  if (bodyIndent === null) return []
+  const out: Definition[] = []
+  for (let index = info.line; index < lines.length; index += 1) {
+    const line = lines[index] ?? ''
+    if (!line.trim()) continue
+    const indent = indentationOf(line)
+    if (indent <= info.indent) break
+    if (indent !== bodyIndent) continue
+    const match =
+      PY_DEF_RE.exec(line) ??
+      GO_FUNC_RE.exec(line) ??
+      KT_FUNC_RE.exec(line) ??
+      FN_RE.exec(line) ??
+      METHOD_RE.exec(line)
+    if (!match) continue
+    const name = match[1]
+    if (NOT_A_SYMBOL.has(name)) continue
+    if (name.startsWith('_')) continue
+    // A constructor has the name of its class: it is how the object is
+    // made, not a door somebody opens.
+    if (name === info.name) continue
+    if (name === 'constructor' || name === '__init__') continue
+    if (/^\s*(?:private|protected)\b/.test(line)) continue
+    out.push({ name, className: info.name, line: index + 1 })
+  }
+  return out
+}
+
+/**
+ * The indentation of the body of a class.
+ */
+function bodyIndentOf(lines: string[], info: ClassInfo): number | null {
+  for (let index = info.line; index < lines.length; index += 1) {
+    const line = lines[index] ?? ''
+    if (!line.trim()) continue
+    const indent = indentationOf(line)
+    if (indent <= info.indent) return null
+    return indent
+  }
+  return null
+}
+
+/**
+ * Does the class around a definition implement the wanted interface?
+ */
+function enclosingClassImplements(
+  lines: string[],
+  definitionLine: number,
+  pattern: string,
+): boolean {
+  const index = enclosingClassLine(lines, definitionLine - 1)
+  if (index < 0) return false
+  const names = implementedNames(lines[index] ?? '')
+  return names.some((name) => matchesImplements(pattern, name))
+}
+
+/**
+ * The line of the class a definition lives in.
+ *
+ * @returns the 0-based index, or -1 when it is not inside a class.
+ */
+function enclosingClassLine(lines: string[], index: number): number {
+  const definitionIndent = indentationOf(lines[index] ?? '')
+  for (let scan = index - 1; scan >= 0; scan -= 1) {
+    const line = lines[scan] ?? ''
+    if (!line.trim()) continue
+    const indent = indentationOf(line)
+    if (indent >= definitionIndent) continue
+    if (CLASS_RE.test(line)) return scan
+    return -1
+  }
+  return -1
+}
+
+/**
+ * Does the definition carry one of the annotations?
+ *
+ * The annotation sits on the definition or on the line above it.
+ */
+function hasAnnotationAt(lines: string[], definitionLine: number, annotations: string[]): boolean {
+  const index = definitionLine - 1
+  for (let scan = Math.max(0, index - 1); scan <= index; scan += 1) {
+    const line = lines[scan] ?? ''
+    if (annotations.some((annotation) => line.includes(annotation))) return true
+  }
+  return false
 }
 
 /* ------------------------------------------------------------------ */
@@ -323,7 +610,11 @@ function findDefinition(lines: string[], from: number, scope: 'class' | 'method'
     if (scope === 'class') continue
 
     const match =
-      PY_DEF_RE.exec(line) ?? GO_FUNC_RE.exec(line) ?? FN_RE.exec(line) ?? METHOD_RE.exec(line)
+      PY_DEF_RE.exec(line) ??
+      GO_FUNC_RE.exec(line) ??
+      KT_FUNC_RE.exec(line) ??
+      FN_RE.exec(line) ??
+      METHOD_RE.exec(line)
     if (!match) continue
     const name = match[1]
     if (NOT_A_SYMBOL.has(name)) continue

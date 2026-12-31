@@ -750,24 +750,37 @@ export function confirmTerm(
   if (existingIndex >= 0) rules[existingIndex] = rule
   else rules.push(rule)
 
-  store.saveProfile({
-    projectId: project.id,
-    method,
-    path,
-    operationId: profile.operationId ?? undefined,
-    title: profile.title,
-    summary: profile.summary,
-    product: profile.product,
-    tags: profile.tags,
-    status: 'confirmed',
-    rules,
-    chain: profile.chain,
-    candidates: profile.candidates,
-    dependencies: profile.dependencies,
-    dataContract: profile.dataContract,
-    coverage: profile.coverage,
-    sourceRefs: profile.sourceRefs,
-  })
+  store.saveProfile(
+    {
+      projectId: project.id,
+      method,
+      path,
+      operationId: profile.operationId ?? undefined,
+      title: profile.title,
+      summary: profile.summary,
+      product: profile.product,
+      tags: profile.tags,
+      status: 'confirmed',
+      rules,
+      chain: profile.chain,
+      candidates: profile.candidates,
+      dependencies: profile.dependencies,
+      dataContract: profile.dataContract,
+      coverage: profile.coverage,
+      sourceRefs: profile.sourceRefs,
+      // What kind of door this is and where it is: the code says so, and a
+      // confirmation is about the business, not about the door.
+      entryKind: profile.entryKind,
+      entrySource: profile.entrySource,
+      entryFile: profile.entryFile,
+      entryLine: profile.entryLine,
+      entrySymbol: profile.entrySymbol,
+      locked: profile.locked,
+    },
+    // A locked entry keeps what a person wrote — but this *is* a person
+    // writing. Confirming a rule on a locked entry has to land.
+    { overwrite: true },
+  )
 
   if (profile.status !== 'confirmed') {
     warnings.push(

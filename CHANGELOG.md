@@ -7,6 +7,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-31
+
+Doors that wear no annotation are found by the interface they implement, a
+big repository is read within limits that can be raised, and a rule that a
+person confirmed lands on a door they locked.
+
+### Added
+
+- **A rule may name an interface** — `boundary rule add --implements
+  OrderPort` finds the classes that implement it and takes their methods as
+  the doors. Java, C#, Kotlin, TypeScript and Python are read; the name is
+  matched as the code writes it, so `OrderPort` finds
+  `com.example.spi.OrderPort` and the other way round.
+- **The scan reads within limits** — `--max-files` (20000 by default) and
+  `--max-per-rule` (1000 by default). When a limit is reached, the scan says
+  so and says which limit to raise.
+
+### Fixed
+
+- **A directory named `out` is read** — it was taken for build output and
+  skipped; the source in it was never seen.
+- **The copy of the source under `.coverage` is skipped** — it is a copy, and
+  a copy of a door is the same door twice.
+- **A method with a return type is found** — `public void save(Order o)` was
+  read as a method called `void`, so the doors of Java and C# code were lost.
+- **Confirming a rule on a locked door writes it** — the door keeps the name
+  and the place a person gave it, and the rule lands.
+
 ## [0.6.1] - 2026-12-31
 
 Every candidate carries the request that would answer it.

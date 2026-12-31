@@ -104,12 +104,33 @@ business-graph boundary rule list      # what the repository says
 business-graph boundary rule rm rpc-classes
 ```
 
+Many doors wear no annotation at all: they are the methods of a class that implements a known
+interface — an RPC port, a job contract, a handler SPI. A rule may name that interface instead,
+and the scan finds the classes that implement it (Java, C#, Kotlin, TypeScript, Python):
+
+```bash
+business-graph boundary rule add --name order-port --kind rpc \
+  --implements OrderPort --scope method \
+  --identity '{package}.{class}#{method}' --chain 订单
+```
+
+The interface is written as the code writes it: `OrderPort` finds
+`com.example.spi.OrderPort`, and `com.example.spi.OrderPort` finds `OrderPort` too.
+
 One command puts the doors the rules point at into the graph:
 
 ```bash
 business-graph boundary scan          # read the rules, find the doors, write them down
 business-graph boundary scan --dry-run # look, write nothing
 ```
+
+A big repository is read within limits, and the limits are said out loud when they are reached:
+
+```bash
+business-graph boundary scan --max-files 50000 --max-per-rule 5000
+```
+
+The defaults are 20000 files and 1000 doors per rule.
 
 A door that a rule found keeps the name and the chain the rule gave it. A door a person wrote
 down is never renamed by a later scan — only the code behind it is refreshed.
@@ -353,8 +374,11 @@ business-graph describe --method GET --path /api/alerts \
 business-graph boundary rule list                   # the rules that say how a door looks
 business-graph boundary rule add --name rpc-classes --kind rpc \
   --annotation '@RPC' --glob '**/rpc/**' --scope class --chain 订单
+business-graph boundary rule add --name order-port --kind rpc \
+  --implements OrderPort --scope method --chain 订单   # doors that wear no annotation
 business-graph boundary rule rm rpc-classes        # take a rule away
 business-graph boundary scan                       # find the doors the rules point at
+business-graph boundary scan --max-files 50000 --max-per-rule 5000   # bigger repositories
 business-graph boundary add --kind job --identity nightly.pipeline \
   --file backend/app/jobs/nightly.py --line 192 --chain 盘后管道
 business-graph chains                                   # the business chains of the project
