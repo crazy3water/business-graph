@@ -128,6 +128,12 @@ export interface BusinessStep {
   status: ProfileStatus
   /** The join that brings the flow into this step. */
   seamIn?: Seam
+  /**
+   * The relation somebody wrote down between the step before this one and this
+   * step: what the first one hands over. It is missing when the order of the
+   * chain was written down but the relation was not.
+   */
+  linkIn?: Seam
   /** The call chain the code shows — the raw material the chain is made of. */
   chain: ChainStep[]
   /** The rules that were written down for this step. */
@@ -179,6 +185,11 @@ export interface SeamCandidate {
     | 'code'
     /** They are in one chain, but nothing joins the two steps. */
     | 'missing'
+    /**
+     * The order of the chain was written down, but what one step hands to the
+     * next was not.
+     */
+    | 'no_reason'
   /** One sentence: why this pair is interesting. */
   reason: string
   /** What the reader should do with it. */
@@ -191,6 +202,17 @@ export interface SeamCandidate {
   status: 'candidate' | 'confirmed'
   /** The products the two entries belong to today. */
   products: { from: string; to: string }
+}
+
+/**
+ * How a candidate is called in the words of a person.
+ *
+ * The kind is for machines; this is what the reader sees.
+ */
+export const SEAM_CANDIDATE_LABELS: Record<string, string> = {
+  code: '代码上相邻',
+  missing: '链上没有缝',
+  no_reason: '还没写为什么',
 }
 
 /* ------------------------------------------------------------------ */
@@ -225,7 +247,7 @@ export interface ChainOptions {
 }
 
 /** What is known about one entry. */
-interface EntryFacts {
+export interface EntryFacts {
   entry: ProductEntry
   /** `METHOD PATH` — the identity of the entry inside the project. */
   key: string
@@ -453,6 +475,25 @@ export function chainId(projectId: string, product: string): string {
   return `${projectId}:chain:${slugify(product)}`
 }
 
+/**
+ * The command that records what one step hands over to the next.
+ *
+ * The page and the candidate list both show it, so that the answer to "what
+ * do I type?" is written next to the question.
+ */
+export function proposeStepCommand(
+  chain: string,
+  from: { method: string; path: string },
+  to: { method: string; path: string },
+): string {
+  return (
+    `business-graph propose link "${chain}"` +
+    ` --from-method ${from.method} --from-path ${from.path}` +
+    ` --to-method ${to.method} --to-path ${to.path}` +
+    ` --reason "这一步把什么交给了下一步"`
+  )
+}
+
 /** Group the entries by the product they belong to. */
 function groupByProduct(facts: EntryFacts[]): Map<string, EntryFacts[]> {
   const groups = new Map<string, EntryFacts[]>()
@@ -549,6 +590,7 @@ export function assembleChain(
     const gaps: ChainGap[] = []
 
     let seamIn: Seam | undefined
+    let linkIn: Seam | undefined
     if (index > 0) {
       const relation = seamBetween(groupRelations, order[index - 1], key)
       if (relation) {
@@ -561,6 +603,14 @@ export function assembleChain(
           action: '用 `business-graph propose link` 记下这两个边界之间的关系，或者确认它们其实是两件事（给不同的 product）。',
         })
       }
+      // What somebody wrote down between these two steps: the handover.
+      const written = groupRelations.find(
+        (relation) =>
+          relation.from === order[index - 1] &&
+          relation.to === key &&
+          relation.seam.kind === 'link',
+      )
+      if (written) linkIn = written.seam
     } else {
       // The chain may start with the result of another chain.
       const incoming = linkRelations.find(
@@ -609,6 +659,7 @@ export function assembleChain(
       product: (fact.entry.product ?? '').trim(),
       status: fact.entry.status,
       seamIn,
+      linkIn,
       chain: fact.steps,
       rules: fact.entry.rules,
       gaps,
@@ -680,6 +731,17 @@ export async function buildChains(
   options: ChainOptions = {},
 ): Promise<BusinessChain[]> {
   const facts = await collectFacts(input, options)
+  return assembleChains(input, facts)
+}
+
+/**
+ * Put the chains of a project together from what is already known about the
+ * entries.
+ *
+ * The facts are read once and reused: the chain view, the candidate list and
+ * the details all look at the same entries.
+ */
+export function assembleChains(input: ChainInput, facts: EntryFacts[]): BusinessChain[] {
   const proposals = input.store.listProposals({
     projectId: input.projectId,
     status: 'approved',
@@ -790,6 +852,56 @@ export async function buildSeamCandidates(
     candidates.push(candidate)
   }
 
+  // The chains somebody wrote down: their order is a fact, and every pair of
+  // neighbouring steps in it should say what one hands to the next.
+  const chains = assembleChains(input, facts)
+  const linked = new Set<string>()
+  for (const relation of relations) {
+    if (relation.seam.kind === 'link') linked.add(`${relation.from}>${relation.to}`)
+  }
+  const writtenPairs = new Set<string>()
+  for (const chain of chains) {
+    if (!chain.composed) continue
+    for (let index = 0; index + 1 < chain.steps.length; index += 1) {
+      const from = chain.steps[index]
+      const to = chain.steps[index + 1]
+      const fromKey = `${from.method.toUpperCase()} ${from.path}`
+      const toKey = `${to.method.toUpperCase()} ${to.path}`
+      if (linked.has(`${fromKey}>${toKey}`)) continue
+      const code = relations.find(
+        (relation) =>
+          relation.from === fromKey &&
+          relation.to === toKey &&
+          relation.seam.kind === 'code',
+      )
+      const pair = `${fromKey}|${toKey}`
+      writtenPairs.add(pair)
+      push({
+        id: `no_reason:${chain.name}|${pair}`,
+        kind: 'no_reason',
+        reason: code
+          ? `「${from.title || fromKey}」和「${to.title || toKey}」在「${chain.name}」这条链上挨着，顺序是写定的，代码上也连着（${code.seam.detail}），但还没写清楚这一步把什么交给了下一步。`
+          : `「${from.title || fromKey}」和「${to.title || toKey}」在「${chain.name}」这条链上挨着，顺序是写定的，但还没写它们之间是什么关系。`,
+        action: `读一遍这两步之间的代码，然后记下这一步把什么交给了下一步：${proposeStepCommand(chain.name, from, to)}`,
+        from: {
+          method: from.method,
+          path: from.path,
+          title: from.title,
+          product: chain.name,
+        },
+        to: {
+          method: to.method,
+          path: to.path,
+          title: to.title,
+          product: chain.name,
+        },
+        ...(code?.seam.site ? { site: code.seam.site } : {}),
+        status: 'candidate',
+        products: { from: chain.name, to: chain.name },
+      })
+    }
+  }
+
   // Two entries that are joined in the code but sit in different products.
   for (const relation of relations) {
     if (relation.seam.kind !== 'code') continue
@@ -847,6 +959,12 @@ export async function buildSeamCandidates(
       )
       if (joined) continue
       const same = inSameChain(left, right)
+      // A pair that stands next to each other in a chain somebody wrote down
+      // is already reported: what that pair needs is not a neighbour but a
+      // reason.
+      if (writtenPairs.has(`${left.key}|${right.key}`) || writtenPairs.has(`${right.key}|${left.key}`)) {
+        continue
+      }
       push({
         id: `file:${left.key}|${right.key}|${shared[0].file}`,
         kind: same ? 'missing' : 'code',

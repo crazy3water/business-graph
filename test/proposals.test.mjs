@@ -217,9 +217,10 @@ describe('asking for two chains to be joined', () => {
         () => service.proposeLink(ROOT, { from: '规则', to: '没有这条链' }),
         /there is no chain named/,
       )
+      // Two steps of one chain: both steps have to be named.
       await assert.rejects(
         () => service.proposeLink(ROOT, { from: '规则', to: '规则' }),
-        /the same chain/,
+        /同一条链里的两步要指名/,
       )
     } finally {
       close()

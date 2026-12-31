@@ -11,6 +11,7 @@
  */
 
 import type { BusinessChain, ChainEntry, SeamCandidate } from './chain.js'
+import { SEAM_CANDIDATE_LABELS } from './chain.js'
 import type { ChainLinkProposal } from './protocol.js'
 
 /** Everything the chain axis needs. */
@@ -48,10 +49,7 @@ const SEAM_LABELS: Record<string, string> = {
 }
 
 /** How a candidate kind is called in the view. */
-const CANDIDATE_LABELS: Record<string, string> = {
-  code: '代码上相邻',
-  missing: '链上没有缝',
-}
+const CANDIDATE_LABELS: Record<string, string> = SEAM_CANDIDATE_LABELS
 
 /** How a proposal status is called in the view. */
 const PROPOSAL_LABELS: Record<string, string> = {
@@ -104,7 +102,9 @@ function renderStep(chain: BusinessChain, index: number): string {
     lines.push(`<p class="step-gap">${text(gap.message)}</p>`)
   }
   if (next) {
-    const seam = next.seamIn
+    // What somebody wrote down comes first: it is the relation, the code
+    // seam is only the trace of it.
+    const seam = next.linkIn ?? next.seamIn
     if (seam) {
       const kind = SEAM_LABELS[seam.kind] ?? seam.kind
       const site = seam.site ? `<span class="seam-site">${text(seam.site.file)}:${seam.site.line}</span>` : ''
@@ -113,6 +113,27 @@ function renderStep(chain: BusinessChain, index: number): string {
         `<div class="seam seam-${escapeHtml(seam.kind)}"><span class="seam-kind">${text(kind)}</span>${site}${via}` +
           `<span class="seam-status">${text(seam.status)}</span>` +
           `<p class="seam-detail">${text(seam.detail)}</p></div>`,
+      )
+    } else if (chain.composed) {
+      // The order of this chain was written down; the handover between two
+      // neighbouring steps was not. The page offers the one door that writes
+      // it down.
+      lines.push(
+        `<div class="seam seam-none seam-write"` +
+          ` data-chain="${text(chain.name)}"` +
+          ` data-from-method="${text(chain.steps[index].method)}"` +
+          ` data-from-path="${text(chain.steps[index].path)}"` +
+          ` data-to-method="${text(next.method)}"` +
+          ` data-to-path="${text(next.path)}">` +
+          '<span class="seam-kind">还没写为什么</span>' +
+          '<p class="seam-detail">这两步挨着，顺序是写定的；但还没写这一步把什么交给了下一步。</p>' +
+          '<div class="seam-write-row">' +
+          '<input class="seam-reason" type="text" placeholder="这一步把什么交给了下一步？">' +
+          '<input class="seam-via" type="text" placeholder="via 表 / 文件 / 主题（可不填）">' +
+          '<button class="seam-write-btn" type="button">记下</button>' +
+          '</div>' +
+          '<span class="seam-msg" role="status"></span>' +
+          '</div>',
       )
     } else {
       lines.push('<div class="seam seam-none"><span class="seam-kind">没有缝</span><p class="seam-detail">这两个接口之间还没有记下关系。</p></div>')

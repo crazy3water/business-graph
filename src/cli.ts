@@ -28,6 +28,7 @@ import { confirmTerm, resolveTerm, reviewCandidates, tracePaths } from './query.
 import type { EntryImpact, PathsResult, ReviewItem } from './query.js'
 import { buildCoverageMap } from './coverage.js'
 import type { BusinessChain } from './chain.js'
+import { SEAM_CANDIDATE_LABELS } from './chain.js'
 import type { ChainView } from './chain-html.js'
 import { renderGraphHtml } from './html.js'
 import { startChainServer } from './serve.js'
@@ -894,13 +895,16 @@ async function commandPropose(
   positional: string[],
 ): Promise<number> {
   const kind = positional[0] ?? 'link'
+  const usage =
+    'usage: business-graph propose link <链 A> <链 B> [--reason <text>] [--via <table|file|topic>] [--evidence <file:line>]\n' +
+    '       business-graph propose link <链> --from-method <METHOD> --from-path <PATH> --to-method <METHOD> --to-path <PATH> [--reason <text>]   (同一条链里的两步)'
   if (kind !== 'link') {
-    throw new Error('usage: business-graph propose link <chain A> <chain B> [--reason <text>] [--via <table|file|topic>] [--evidence <file:line>] [--from-method <METHOD> --from-path <PATH>] [--to-method <METHOD> --to-path <PATH>]  (when both chains are the same, name both steps)')
+    throw new Error(usage)
   }
   const from = positional[1]
-  const to = positional[2]
+  const to = positional[2] ?? from
   if (!from || !to) {
-    throw new Error('usage: business-graph propose link <chain A> <chain B> [--reason <text>] [--via <table|file|topic>] [--evidence <file:line>] [--from-method <METHOD> --from-path <PATH>] [--to-method <METHOD> --to-path <PATH>]  (when both chains are the same, name both steps)')
+    throw new Error(usage)
   }
 
   const context = openContext(options, flags)
@@ -1067,7 +1071,10 @@ async function commandServe(options: CliOptions, flags: Flags): Promise<number> 
       const result = await service.proposeLink(root, {
         from: request.from,
         to: request.to,
+        fromEntry: request.fromEntry,
+        toEntry: request.toEntry,
         reason: request.reason,
+        via: request.via,
         evidence: request.evidence,
         actor: 'page',
       })
@@ -1440,7 +1447,7 @@ async function commandSeams(options: CliOptions, flags: Flags): Promise<number> 
     })
     const lines = result.candidates.map((candidate) =>
       [
-        `[${candidate.kind}] ${candidate.from.method} ${candidate.from.path}  ↔  ${candidate.to.method} ${candidate.to.path}`,
+        `[${SEAM_CANDIDATE_LABELS[candidate.kind] ?? candidate.kind}] ${candidate.from.method} ${candidate.from.path}  ↔  ${candidate.to.method} ${candidate.to.path}`,
         `  ${candidate.reason}`,
         `  → ${candidate.action}`,
         ...(candidate.site ? [`  site: ${candidate.site.file}:${candidate.site.line}`] : []),

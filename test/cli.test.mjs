@@ -408,6 +408,80 @@ describe('a chain a person writes down', () => {
     assert.equal(removed.code, 0, removed.err)
     assert.doesNotMatch(removed.out, /morning\.run/)
   })
+
+  it('writes down what two steps of one chain hand to each other', async () => {
+    const { repo, graph } = repoWithTwoJobs('repo-chain-reason')
+    for (const [identity, file] of [
+      ['nightly.run', 'app/jobs/nightly.py'],
+      ['morning.run', 'app/jobs/morning.py'],
+    ]) {
+      const added = await cli([
+        'boundary',
+        'new',
+        '--kind',
+        'job',
+        '--identity',
+        identity,
+        '--file',
+        file,
+        '--line',
+        '1',
+        '--chain',
+        '夜班管道',
+        '--project',
+        repo,
+        '--codegraph-bin',
+        graph,
+      ])
+      assert.equal(added.code, 0, added.err)
+    }
+
+    // The two steps stand next to each other, but nobody has said why.
+    const asked = await cli(['seams', '--project', repo, '--codegraph-bin', graph])
+    assert.equal(asked.code, 0, asked.err)
+    assert.match(asked.out, /还没写为什么/)
+    assert.match(asked.out, /propose link "夜班管道"/)
+
+    // One chain name is enough when the two steps are of that same chain.
+    const proposed = await cli([
+      'propose',
+      'link',
+      '夜班管道',
+      '--from-method',
+      'JOB',
+      '--from-path',
+      'nightly.run',
+      '--to-method',
+      'JOB',
+      '--to-path',
+      'morning.run',
+      '--reason',
+      '夜里的盘后结果交给早班',
+      '--project',
+      repo,
+      '--codegraph-bin',
+      graph,
+    ])
+    assert.equal(proposed.code, 0, proposed.err)
+    const id = /id:\s*([0-9a-f-]{36})/.exec(proposed.out)
+    assert.ok(id, proposed.out)
+
+    const approved = await cli([
+      'approve',
+      id[1],
+      '--project',
+      repo,
+      '--codegraph-bin',
+      graph,
+    ])
+    assert.equal(approved.code, 0, approved.err)
+
+    const read = await cli(['chain', '夜班管道', '--project', repo, '--codegraph-bin', graph])
+    assert.match(read.out, /夜里的盘后结果交给早班/)
+    // The question is not asked a second time.
+    const askedAgain = await cli(['seams', '--project', repo, '--codegraph-bin', graph])
+    assert.doesNotMatch(askedAgain.out, /还没写为什么/)
+  })
 })
 
 describe('reading a whole project', () => {

@@ -257,6 +257,18 @@ body { margin: 0; font: 13px/1.55 var(--font); background: var(--bg); color: var
 .chain-msg.ok { color: var(--accent); }
 .chain-msg.err { color: #c2571b; }
 .chain-msg code { font: 11px var(--mono); }
+.seam-write { border-style: dashed; }
+.seam-write-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 8px; }
+.seam-reason, .seam-via { padding: 5px 8px; border: 1px solid var(--border); border-radius: 7px; background: var(--panel); color: var(--text); font: inherit; font-size: 12px; }
+.seam-reason { min-width: 240px; flex: 1 1 240px; }
+.seam-via { min-width: 140px; flex: 0 1 180px; }
+.seam-write-btn { padding: 5px 14px; border: 1px solid var(--border); border-radius: 7px; background: var(--panel-2); color: var(--text); font: inherit; font-size: 12px; cursor: pointer; }
+.seam-write-btn:hover { border-color: var(--accent); color: var(--accent); }
+.seam-write-btn:disabled { opacity: .5; cursor: default; }
+.seam-msg { display: block; margin-top: 6px; font-size: 12px; color: var(--text-dim); }
+.seam-msg.ok { color: var(--accent); }
+.seam-msg.err { color: #c2571b; }
+.seam-msg code { font: 11px var(--mono); }
 .chain-proposals { padding: 16px 18px; background: var(--panel); border: 1px solid var(--border); border-radius: 12px; }
 .chain-proposals h2 { margin: 0; font-size: 14px; font-weight: 600; }
 .proposal-list { list-style: none; margin: 12px 0 0; padding: 0; }
@@ -771,6 +783,69 @@ const SCRIPT = String.raw`
       })
     }
   }
+  function setupSeamWrite() {
+    const boxes = document.querySelectorAll('.seam-write')
+    for (let i = 0; i < boxes.length; i++) {
+      const box = boxes[i]
+      const btn = box.querySelector('.seam-write-btn')
+      const reason = box.querySelector('.seam-reason')
+      const via = box.querySelector('.seam-via')
+      const msg = box.querySelector('.seam-msg')
+      if (!btn || !reason) continue
+      const chain = box.getAttribute('data-chain') || ''
+      const fromEntry = {
+        method: box.getAttribute('data-from-method') || '',
+        path: box.getAttribute('data-from-path') || ''
+      }
+      const toEntry = {
+        method: box.getAttribute('data-to-method') || '',
+        path: box.getAttribute('data-to-path') || ''
+      }
+      btn.addEventListener('click', function () {
+        const why = reason.value.trim()
+        if (!why) {
+          if (msg) { msg.textContent = '先写一句：这一步把什么交给了下一步。'; msg.className = 'seam-msg err' }
+          return
+        }
+        if (msg) { msg.textContent = '提交中…'; msg.className = 'seam-msg' }
+        btn.disabled = true
+        const payload = {
+          from: chain,
+          to: chain,
+          fromEntry: fromEntry,
+          toEntry: toEntry,
+          reason: why
+        }
+        const viaText = via ? via.value.trim() : ''
+        if (viaText) payload.via = viaText
+        fetch('/api/proposals', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload)
+        }).then(function (response) {
+          if (!response.ok) throw new Error(String(response.status))
+          return response.json()
+        }).then(function (proposal) {
+          if (msg) { msg.textContent = '已提交，等待审批：' + str(proposal.id); msg.className = 'seam-msg ok' }
+          btn.disabled = false
+          setTimeout(function () { location.reload() }, 1200)
+        }).catch(function () {
+          if (msg) {
+            msg.textContent = '这个页面是静态的，请到命令行提交：'
+            msg.className = 'seam-msg err'
+            const code = document.createElement('code')
+            code.textContent =
+              'business-graph propose link "' + chain + '"' +
+              ' --from-method ' + fromEntry.method + ' --from-path ' + fromEntry.path +
+              ' --to-method ' + toEntry.method + ' --to-path ' + toEntry.path +
+              ' --reason "' + why + '"'
+            msg.appendChild(code)
+          }
+          btn.disabled = false
+        })
+      })
+    }
+  }
   function init() {
     const titleEl = byId('page-title')
     if (titleEl) titleEl.textContent = str(page.title) || '业务图谱 · Business Graph'
@@ -780,6 +855,7 @@ const SCRIPT = String.raw`
     if (projectEl) { projectEl.textContent = str(page.projectLabel); projectEl.hidden = !str(page.projectLabel) }
     setupViewSwitch()
     setupChainConnect()
+    setupSeamWrite()
     if (!nodes.length) {
       if (emptyState) emptyState.hidden = false
       if (statsEl) statsEl.textContent = '0 个节点 · 0 条关系'

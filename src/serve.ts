@@ -22,8 +22,14 @@ export interface ProposalRequest {
   to: string
   /** One sentence: why the two chains should be joined. */
   reason?: string
+  /** What the two stand on the way to each other: a table, a file, a topic. */
+  via?: string
   /** Where the relation was seen, as `file:line`. */
   evidence?: string[]
+  /** The door the relation starts at, when it is about one door and not a whole chain. */
+  fromEntry?: { method: string; path: string }
+  /** The door the relation ends at. */
+  toEntry?: { method: string; path: string }
 }
 
 /** What the server needs to answer a request. */
@@ -135,13 +141,23 @@ export async function startChainServer(options: ChainServerOptions): Promise<Cha
         sendJson(response, 400, { error: 'from and to are both needed' })
         return
       }
+      const entry = (value: unknown): { method: string; path: string } | undefined => {
+        if (!value || typeof value !== 'object') return undefined
+        const door = value as { method?: unknown; path?: unknown }
+        const method = typeof door.method === 'string' ? door.method.trim() : ''
+        const path = typeof door.path === 'string' ? door.path.trim() : ''
+        return method && path ? { method, path } : undefined
+      }
       const proposal = await options.propose({
         from,
         to,
         reason: typeof body.reason === 'string' ? body.reason : undefined,
+        via: typeof body.via === 'string' ? body.via : undefined,
         evidence: Array.isArray(body.evidence)
           ? body.evidence.filter((item): item is string => typeof item === 'string')
           : undefined,
+        fromEntry: entry(body.fromEntry),
+        toEntry: entry(body.toEntry),
       })
       log(`proposed: ${from} → ${to} (${proposal.id})`)
       sendJson(response, 201, proposal)

@@ -7,6 +7,37 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-31
+
+What one step of a chain hands to the next can be written down. Writing a
+chain down said which door comes first; it did not say what the first door
+hands to the second one, and that is the part only somebody who read the code
+knows. Now the tool asks, the page asks in the place where the question
+belongs, and the answer waits for a person like every other join.
+
+### Added
+
+- **A new kind of seam candidate, `no_reason`** — two steps of a chain whose
+  order was written down but whose handover was not. The candidate prints the
+  command that answers it.
+- **`propose link` with one chain name** — when the two steps are of the same
+  chain, `--from-method/--from-path` and `--to-method/--to-path` say which
+  two, and the request goes through the same approval as any other join.
+- **The written handover shows in the chain** — the step carries what the
+  previous step hands to it, with the `via` when it is known.
+- **The page asks between the two steps** — the exported page and the live
+  page carry a box that takes the reason and posts the request to the local
+  server. A static page falls back to the command line.
+- **`assembleChains`, `proposeStepCommand`, `SEAM_CANDIDATE_LABELS`** — the
+  new exports of the library.
+
+### Changed
+
+- **The seam of a step is the written reason first** — the code seam is what
+  is left when nobody wrote anything down.
+- **`business-graph seams` speaks in labels** — `还没写为什么` instead of
+  `no_reason`; the kind is still there for `--json`.
+
 ## [0.5.0] - 2026-12-31
 
 A chain can be written down. Until now the order of the doors in a chain was

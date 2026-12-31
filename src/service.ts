@@ -1690,7 +1690,7 @@ export class GraphService {
     const sameChain = fromChain.name === toChain.name
     if (sameChain && (!input.fromEntry || !input.toEntry)) {
       throw new Error(
-        `name both steps when they belong to the same chain: ${fromChain.name} has no other way to know which one comes first`,
+        `同一条链里的两步要指名：--from-method/--from-path 和 --to-method/--to-path（${fromChain.name} 的哪一步在前，只有你知道）`,
       )
     }
 

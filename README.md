@@ -195,8 +195,35 @@ reads, it deletes — and every step without a seam says so, with what would clo
 | --- | --- |
 | `code` | The two entries stand next to each other in the code (a shared handler, adjacent files) |
 | `missing` | Two steps of the same chain, with nothing written between them |
+| `no_reason` | Two steps of a chain whose order was written down, but whose handover was not |
 
 The tool says where to look; it does not decide what the relation means.
+
+### What one step hands to the next
+
+Writing a chain down says which door comes first. It does not say what the first door hands to the
+second one — that only somebody who read the code knows. The tool asks, and prints the command that
+answers it:
+
+```bash
+business-graph seams
+# [还没写为什么] JOB nightly.run  ↔  JOB morning.run
+#   「nightly.run」和「morning.run」在「夜班管道」这条链上挨着，顺序是写定的，但还没写它们之间是什么关系。
+#   → business-graph propose link "夜班管道" --from-method JOB --from-path nightly.run \
+#       --to-method JOB --to-path morning.run --reason "这一步把什么交给了下一步"
+```
+
+One chain name is enough when the two steps are of that same chain; the request still waits for a
+person, and once it is approved the chain shows the reason and stops asking:
+
+```bash
+business-graph propose link 夜班管道 --from-method JOB --from-path nightly.run \
+  --to-method JOB --to-path morning.run --reason "夜里的盘后结果交给早班"
+business-graph approve <id>
+```
+
+The page that `business-graph serve` opens asks the same question in the place where it belongs:
+between the two steps. A pair that was refused is not offered again.
 
 ### Asking for two chains to be joined
 

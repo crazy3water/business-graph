@@ -58,12 +58,15 @@ export type {
 export { buildGraph } from './graph.js'
 export type { BuildGraphOptions, BuildGraphResult } from './graph.js'
 export {
+  assembleChains,
   buildChains,
+  SEAM_CANDIDATE_LABELS,
   buildSeamCandidates,
   chainId,
   collectFacts,
   findRelations,
   orderEntries,
+  proposeStepCommand,
 } from './chain.js'
 export type {
   BusinessChain,
@@ -73,6 +76,7 @@ export type {
   ChainGapKind,
   ChainInput,
   ChainOptions,
+  EntryFacts,
   Seam,
   SeamCandidate,
   SeamKind,
