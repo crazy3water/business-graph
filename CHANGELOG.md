@@ -7,6 +7,53 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-31
+
+A chain can be read three ways, and a person can join the chains by hand.
+
+A chain is read as a **swimlane** — who is answerable for each step, in which
+order, and where the code forks; as a **sequence** — how the steps talk to each
+other, over rpc or a queue, and what happens when nothing comes back; and as
+**steps and rules** — what is written down, next to the code it came from.
+The lane is a business fact and is written down; when nobody wrote it down,
+the name of the file the code lives in is the closest thing the code can say.
+The **wiring desk** is a page of its own where the chains are joined, renamed,
+reordered and given their lanes, and where the requests that wait for a
+decision are answered.
+
+### Added
+
+- **The swimlane** — one row per lane, one box per step, an arrow from each
+  step to the next, and the places where the code forks written under the box
+  they belong to.
+- **The sequence** — a lifeline per lane, the messages from one step to the
+  next, and what each handover stands on: `via`, `channel` and `retry`.
+- **The steps and the rules** — the chain as a list: the door, its lane, the
+  branches the code takes, the rules that were written down, and what is
+  still unknown.
+- **A chain can be folded away** — every chain is a card that can be closed,
+  and there is a button that opens or closes all of them. A repository with
+  thirty chains is readable again.
+- **The wiring desk** — `business-graph serve` opens it at `/wiring`; the
+  export writes it as `wiring.html`. It joins two chains, names the steps
+  that hand over, says why, and what they hand over through; it renames a
+  chain, moves a step, takes one out, and gives a step its lane; it answers
+  the requests that wait for a decision.
+- **A lane is written down** — `business-graph describe --method M --path P
+  --lane "交易台"` and the `lane` of `business_describe` say who is
+  answerable for a step. `business-graph boundary rule add` takes a `lane`
+  for the doors it writes down.
+- **A handover says how it happens** — `channel` (rpc, mq, http) and `retry`
+  on `propose link`, on `business_propose_link` and on the wiring desk. The
+  code says which function calls which; it never says the call goes over the
+  wire.
+
+### Changed
+
+- **The lane of a step is read off the file** — the name of the file the code
+  lives in (`monitor_rules.py` → `monitor_rules`) rather than the two folders
+  above it (`backend/app`). Everything under one folder used to share a row.
+
 ## [0.7.0] - 2026-12-31
 
 Doors that wear no annotation are found by the interface they implement, a

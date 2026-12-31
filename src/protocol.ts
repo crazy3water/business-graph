@@ -172,6 +172,15 @@ export interface ProductEntry extends ProductEntrySummary {
   entryLine?: number
   /** The name of the definition behind the door. */
   entrySymbol?: string
+  /**
+   * The lane the door works in — who is answerable for it.
+   *
+   * A lane is a business fact: it names the team, the service or the
+   * component that owns the door. It is written down, never worked out.
+   * When it is empty the chain view falls back to the module the code lives
+   * in, and says so.
+   */
+  lane?: string
 }
 
 /** One indexed project. */
@@ -355,6 +364,22 @@ export interface ChainLinkProposal {
    * reason.
    */
   via: string
+  /**
+   * How the two talk to each other: rpc, mq, http, a table, a file.
+   *
+   * The code says which function calls which; it never says that the call
+   * goes over the wire, or through a queue, or that it is retried. Only a
+   * person or an agent that read it knows, so it is written down here, with
+   * the reason.
+   */
+  channel: string
+  /**
+   * What happens when the call does not come back: the number of tries,
+   * the back-off, the queue that swallows it.
+   *
+   * Also a business fact, written down with the link.
+   */
+  retry: string
   /** Where the relation was seen, as `file:line`. */
   evidence: string[]
   /** Where the proposal stands. */

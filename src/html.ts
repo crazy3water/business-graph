@@ -23,6 +23,11 @@ export interface HtmlOptions {
   projectLabel?: string
   /** The business chains of the project; when given, the page gains the chain axis. */
   chains?: ChainView
+  /**
+   * Where the wiring desk lives. The exported page has no desk, so this is
+   * left out there; the served page points at it.
+   */
+  wiringUrl?: string
 }
 
 const DEFAULT_TITLE = '业务图谱 · Business Graph'
@@ -191,6 +196,8 @@ body { margin: 0; font: 13px/1.55 var(--font); background: var(--bg); color: var
 .view-switch { display: flex; gap: 2px; padding: 2px; border: 1px solid var(--border); border-radius: 9px; background: var(--panel-2); }
 .view-switch button { padding: 4px 12px; border: 0; border-radius: 7px; background: transparent; color: var(--text-dim); font: inherit; font-size: 12px; cursor: pointer; }
 .view-switch button.on { background: var(--panel); color: var(--text); box-shadow: 0 1px 2px rgba(16, 24, 40, .10); }
+.wiring-link { padding: 4px 12px; border: 1px solid var(--border); border-radius: 9px; color: var(--text-dim); font-size: 12px; text-decoration: none; }
+.wiring-link:hover { border-color: var(--accent); color: var(--accent); }
 .chain-view { overflow: auto; padding: 18px 22px 40px; background: var(--bg); }
 .chain-summary { display: flex; flex-wrap: wrap; gap: 18px; margin-bottom: 16px; padding: 12px 16px; background: var(--panel); border: 1px solid var(--border); border-radius: 12px; }
 .chain-stat { color: var(--text-dim); font-size: 12px; }
@@ -271,6 +278,49 @@ body { margin: 0; font: 13px/1.55 var(--font); background: var(--bg); color: var
 .seam-msg code { font: 11px var(--mono); }
 .chain-proposals { padding: 16px 18px; background: var(--panel); border: 1px solid var(--border); border-radius: 12px; }
 .chain-proposals h2 { margin: 0; font-size: 14px; font-weight: 600; }
+/* a chain is a card that can be folded away */
+.chain-card { margin-bottom: 14px; border: 1px solid var(--border); border-radius: 12px; background: var(--panel); overflow: hidden; }
+.chain-card > summary { padding: 14px 18px; cursor: pointer; list-style: none; }
+.chain-card > summary::-webkit-details-marker { display: none; }
+.chain-card > summary::before { content: "▸"; margin-right: 8px; color: var(--text-faint); }
+.chain-card[open] > summary::before { content: "▾"; }
+.chain-card > summary:hover { background: var(--panel-2); }
+.chain-card[open] > summary { border-bottom: 1px solid var(--border); }
+.chain-card > .chain-desc, .chain-card > .chain-connect, .chain-card > .chain-views, .chain-card > .chain-gap, .chain-card > .chain-lanes { margin-left: 18px; margin-right: 18px; }
+.chain-card > .chain-desc { margin-top: 12px; }
+.chain-card > .chain-views { margin-top: 12px; margin-bottom: 16px; }
+.chain-fold { display: inline-flex; gap: 6px; margin-left: auto; }
+.chain-fold-btn { padding: 3px 10px; border: 1px solid var(--border); border-radius: 7px; background: var(--panel-2); color: var(--text-dim); font: inherit; font-size: 11px; cursor: pointer; }
+.chain-fold-btn:hover { border-color: var(--accent); color: var(--accent); }
+/* the three ways of reading a chain */
+.chain-tab-input { position: absolute; width: 1px; height: 1px; opacity: 0; pointer-events: none; }
+.chain-tab-labels { display: flex; gap: 2px; padding: 2px; border: 1px solid var(--border); border-radius: 9px; background: var(--panel-2); width: fit-content; }
+.chain-tab-labels label { padding: 4px 14px; border-radius: 7px; color: var(--text-dim); font-size: 12px; cursor: pointer; }
+.chain-views:has(.tab-swim:checked) label[for$="-swim"], .chain-views:has(.tab-seq:checked) label[for$="-seq"], .chain-views:has(.tab-rules:checked) label[for$="-rules"] { background: var(--panel); color: var(--text); box-shadow: 0 1px 2px rgba(16, 24, 40, .10); }
+.chain-views:has(.tab-swim:checked) .tab-panel-swim, .chain-views:has(.tab-seq:checked) .tab-panel-seq, .chain-views:has(.tab-rules:checked) .tab-panel-rules { display: block; }
+.chain-tab-panel { display: none; margin-top: 14px; }
+.chain-lanes { display: flex; flex-wrap: wrap; gap: 6px; margin: 10px 0 0; }
+.chain-lane-chip { padding: 2px 9px; border-radius: 999px; background: var(--panel-2); color: var(--text-dim); font-size: 11px; }
+.step-lane { padding: 1px 8px; border-radius: 999px; background: var(--accent-soft); color: var(--accent); font-size: 11px; }
+.step-branches { margin: 8px 0 0; padding-left: 16px; }
+.step-branches li { margin-bottom: 3px; color: var(--text-dim); }
+.branch-site { font: 11px var(--mono); color: var(--text-faint); margin-right: 6px; }
+.branch-kind { padding: 0 6px; margin-right: 6px; border-radius: 5px; background: var(--panel-2); color: var(--text-faint); font-size: 11px; }
+.branch-text { color: var(--text-dim); }
+.seam-via { color: var(--text-dim); font-size: 11px; }
+/* the swimlane and the sequence */
+.swimlane { display: block; width: 100%; height: auto; border: 1px solid var(--border); border-radius: 10px; background: var(--panel-2); }
+.swim-lane-name { fill: var(--text-dim); font: 600 11px var(--font); }
+.swim-step { fill: var(--panel); stroke: var(--border); }
+.swim-step-order { fill: var(--accent); font: 600 10px var(--mono); }
+.swim-step-title { fill: var(--text); font: 600 11px var(--font); }
+.swim-step-path { fill: var(--text-faint); font: 10px var(--mono); }
+.swim-step-lane { fill: var(--text-faint); font: 10px var(--font); }
+.swim-step-branch { fill: #c2571b; font: 10px var(--font); }
+.sequence { display: block; width: 100%; height: auto; border: 1px solid var(--border); border-radius: 10px; background: var(--panel-2); }
+.seq-participant { fill: var(--text-dim); font: 600 11px var(--font); }
+.seq-label { fill: var(--text); font: 10px var(--font); }
+.seq-note { fill: var(--text-faint); font: 10px var(--mono); }
 .proposal-list { list-style: none; margin: 12px 0 0; padding: 0; }
 .proposal { margin-bottom: 10px; padding: 10px 12px; border: 1px solid var(--border); border-radius: 9px; background: var(--panel-2); }
 .prop-head { display: flex; align-items: baseline; gap: 8px; }
@@ -748,6 +798,8 @@ const SCRIPT = String.raw`
       const box = boxes[i]
       const btn = box.querySelector('.chain-connect-btn')
       const select = box.querySelector('.chain-select')
+      const reason = box.querySelector('.chain-connect-reason')
+      const channel = box.querySelector('.chain-connect-channel')
       const msg = box.querySelector('.chain-msg')
       if (!btn || !select) continue
       const from = box.getAttribute('data-chain') || ''
@@ -759,10 +811,15 @@ const SCRIPT = String.raw`
         }
         if (msg) { msg.textContent = '提交中…'; msg.className = 'chain-msg' }
         btn.disabled = true
+        const payload = { from: from, to: to }
+        const why = reason ? reason.value.trim() : ''
+        if (why) payload.reason = why
+        const how = channel ? channel.value.trim() : ''
+        if (how) payload.channel = how
         fetch('/api/proposals', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ from: from, to: to })
+          body: JSON.stringify(payload)
         }).then(function (response) {
           if (!response.ok) throw new Error(String(response.status))
           return response.json()
@@ -783,6 +840,16 @@ const SCRIPT = String.raw`
       })
     }
   }
+  function setupChainFold() {
+    const buttons = document.querySelectorAll('.chain-fold-btn')
+    for (let i = 0; i < buttons.length; i++) {
+      buttons[i].addEventListener('click', function () {
+        const open = this.getAttribute('data-chain-fold') === 'open'
+        const cards = document.querySelectorAll('.chain-card')
+        for (let j = 0; j < cards.length; j++) { cards[j].open = open }
+      })
+    }
+  }
   function setupSeamWrite() {
     const boxes = document.querySelectorAll('.seam-write')
     for (let i = 0; i < boxes.length; i++) {
@@ -790,6 +857,8 @@ const SCRIPT = String.raw`
       const btn = box.querySelector('.seam-write-btn')
       const reason = box.querySelector('.seam-reason')
       const via = box.querySelector('.seam-via')
+      const channel = box.querySelector('.seam-channel')
+      const retry = box.querySelector('.seam-retry')
       const msg = box.querySelector('.seam-msg')
       if (!btn || !reason) continue
       const chain = box.getAttribute('data-chain') || ''
@@ -818,6 +887,10 @@ const SCRIPT = String.raw`
         }
         const viaText = via ? via.value.trim() : ''
         if (viaText) payload.via = viaText
+        const channelText = channel ? channel.value.trim() : ''
+        if (channelText) payload.channel = channelText
+        const retryText = retry ? retry.value.trim() : ''
+        if (retryText) payload.retry = retryText
         fetch('/api/proposals', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -856,6 +929,7 @@ const SCRIPT = String.raw`
     setupViewSwitch()
     setupChainConnect()
     setupSeamWrite()
+    setupChainFold()
     if (!nodes.length) {
       if (emptyState) emptyState.hidden = false
       if (statsEl) statsEl.textContent = '0 个节点 · 0 条关系'
@@ -920,6 +994,9 @@ export function renderGraphHtml(graph: GraphDocument, options?: HtmlOptions): st
   const switchHtml = chainHtml
     ? '<div class="view-switch" id="view-switch"><button type="button" data-view="graph" class="on">图谱</button><button type="button" data-view="chain">业务链</button></div>'
     : ''
+  const wiringHtml = opts.wiringUrl
+    ? `<a class="wiring-link" href="${escapeHtml(opts.wiringUrl)}">连线台</a>`
+    : ''
 
   return `<!doctype html>
 <html lang="zh-CN">
@@ -943,6 +1020,7 @@ ${STYLE}
     </div>
     <div class="topmeta">
       ${switchHtml}
+      ${wiringHtml}
       <span class="project" id="project-label"></span>
       <span class="stats" id="stats"></span>
     </div>

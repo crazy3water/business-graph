@@ -303,6 +303,19 @@ export interface ProposeLinkInput {
    * agent that read it writes it down.
    */
   via?: string
+  /**
+   * How the two talk to each other: rpc, mq, http, a table, a file.
+   *
+   * The code says which function calls which; it never says that the call
+   * goes over the wire, or through a queue, or that it is retried. Only a
+   * person or an agent that read it knows, so it is written down here.
+   */
+  channel?: string
+  /**
+   * What happens when the call does not come back: the number of tries, the
+   * back-off, the queue that swallows it.
+   */
+  retry?: string
   /** Where the relation was seen, as `file:line`. */
   evidence?: string[]
   /** Who asks for it. */
@@ -393,6 +406,13 @@ export interface DescribeInput {
   title?: string
   /** One sentence about what the boundary does. */
   summary?: string
+  /**
+   * The lane the boundary works in — who is answerable for it.
+   *
+   * The swimlane puts every step of a chain in a row; this is the row it goes
+   * in. It is a business fact, so it is written down and never worked out.
+   */
+  lane?: string
 }
 
 /** What describing a boundary produced. */
@@ -400,7 +420,7 @@ export interface DescribeResult {
   /** The entry as it is now stored. */
   profile: ProductEntry
   /** Which parts were written. */
-  changed: { chain: boolean; title: boolean; summary: boolean }
+  changed: { chain: boolean; title: boolean; summary: boolean; lane: boolean }
 }
 
 /** Options of {@link GraphService.uninit}. */
@@ -1739,6 +1759,8 @@ export class GraphService {
       },
       reason: input.reason ?? '',
       via: input.via ?? '',
+      channel: input.channel ?? '',
+      retry: input.retry ?? '',
       evidence: input.evidence ?? [],
       actor: input.actor ?? 'user',
     })
@@ -1889,6 +1911,7 @@ export class GraphService {
         sourceRefs: existing.sourceRefs,
         entryKind: existing.entryKind,
         entrySource: existing.entrySource,
+        lane: input.lane ?? existing.lane ?? '',
         // A person has taken this entry over: the tool refreshes what the
         // code says, but it no longer overwrites what the business calls it.
         locked: true,
@@ -1916,6 +1939,7 @@ export class GraphService {
         chain: input.chain !== undefined && input.chain !== (existing.product ?? ''),
         title: input.title !== undefined && input.title !== (existing.title ?? ''),
         summary: input.summary !== undefined && input.summary !== (existing.summary ?? ''),
+        lane: input.lane !== undefined && input.lane !== (existing.lane ?? ''),
       },
     }
   }

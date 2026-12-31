@@ -19,6 +19,7 @@ import type {
   BusinessRule,
   ChainLinkProposal,
   ChainStep,
+  DecisionCandidate,
   ProductEntry,
   ProfileStatus,
 } from './protocol.js'
@@ -68,6 +69,19 @@ export interface Seam {
   via?: string
   /** Where the first step hands the data over. */
   site?: { file: string; line: number; symbol?: string }
+  /**
+   * How the two talk to each other: rpc, mq, http, a table, a file.
+   *
+   * The code says which function calls which; it never says that the call
+   * goes over the wire, or through a queue. Only a person or an agent that
+   * read it knows, so it is written down with the link.
+   */
+  channel?: string
+  /**
+   * What happens when the call does not come back: the number of tries, the
+   * back-off, the queue that swallows it.
+   */
+  retry?: string
   /** The chain on the other side, for a link seam. */
   toChain?: string
   /** The chain this link starts in, for a link seam. */
@@ -90,6 +104,10 @@ export interface ChainLink {
   other: { method: string; path: string; title: string }
   /** One sentence: what joins the two chains. */
   detail: string
+  /** How the two talk to each other: rpc, mq, http, a table, a file. */
+  channel?: string
+  /** What happens when the call does not come back. */
+  retry?: string
   /** The proposal the decision was made in. */
   proposalId?: string
   status: 'candidate' | 'confirmed'
@@ -134,6 +152,22 @@ export interface BusinessStep {
    * chain was written down but the relation was not.
    */
   linkIn?: Seam
+  /**
+   * The lane this step works in — who is answerable for it.
+   *
+   * It is written down on the door; when nobody wrote it down it falls back
+   * to the module the code lives in, and the view says which of the two it is.
+   */
+  lane: string
+  /** Where the lane came from: somebody wrote it down, or it was read from the code. */
+  laneSource: 'written' | 'module'
+  /**
+   * The branches of this step: the places where the code decides something.
+   *
+   * They are not rules yet — they are the places a rule may live, and the
+   * place the swimlane looks to show where a step forks.
+   */
+  branches: DecisionCandidate[]
   /** The call chain the code shows — the raw material the chain is made of. */
   chain: ChainStep[]
   /** The rules that were written down for this step. */
@@ -414,6 +448,8 @@ export function findRelations(
         proposal.reason ||
         `「${proposal.from.product || fromFact.entry.product}」的 ${fromFact.entry.title || from} 把结果交给「${proposal.to.product || toFact.entry.product}」的 ${toFact.entry.title || to}`,
       ...(proposal.via ? { via: proposal.via } : {}),
+      ...(proposal.channel ? { channel: proposal.channel } : {}),
+      ...(proposal.retry ? { retry: proposal.retry } : {}),
       toChain: proposal.to.product || (toFact.entry.product ?? '').trim(),
       fromChain: proposal.from.product || (fromFact.entry.product ?? '').trim(),
       proposalId: proposal.id,
@@ -509,6 +545,42 @@ export function proposeStepCommand(
     ` --to-method ${to.method} --to-path ${to.path}` +
     ` --reason "这一步把什么交给了下一步"`
   )
+}
+
+/**
+ * The label of a retry policy.
+ *
+ * Somebody writes "3 次" or "指数退避，最多 3 次"; somebody else writes
+ * "重试 3 次". The view says it once, in one way, without repeating itself.
+ */
+export function retryLabel(value: string | undefined | null): string {
+  const trimmed = (value ?? '').trim()
+  if (!trimmed) return ''
+  if (/^(重试|retry)/i.test(trimmed)) return trimmed
+  return `重试 ${trimmed}`
+}
+
+/**
+ * The module the code of a door lives in.
+ *
+ * A lane is a business fact: it names the team, the service or the component
+ * that owns the door, and it is written down. When nobody wrote it down, the
+ * swimlane still needs a row to put the step in, and the name of the file the
+ * code lives in is the closest thing the code can say — `alerts.py` answers
+ * "who looks after this step" better than `backend/app/api` does. The view
+ * tells the two apart.
+ */
+export function moduleOf(file: string | undefined): string {
+  if (!file) return ''
+  const parts = file.split('/').filter(Boolean)
+  if (parts.length === 0) return ''
+  const name = parts[parts.length - 1] ?? ''
+  const stem = name.replace(/\.[^.]+$/, '')
+  // A file that only holds the folder does not name the area; the folder does.
+  if (stem === '' || stem === 'index' || stem === '__init__' || stem === 'main' || stem === 'mod') {
+    return parts.length >= 2 ? (parts[parts.length - 2] ?? '') : ''
+  }
+  return stem
 }
 
 /** Group the entries by the product they belong to. */
@@ -667,6 +739,10 @@ export function assembleChain(
       })
     }
 
+    const written = (fact.entry.lane ?? '').trim()
+    const module = moduleOf(fact.entry.entryFile ?? fact.route?.file ?? fact.steps[0]?.file)
+    const lane = written || module || '未分组'
+
     steps.push({
       order: index + 1,
       method: fact.entry.method,
@@ -677,6 +753,9 @@ export function assembleChain(
       status: fact.entry.status,
       seamIn,
       linkIn,
+      lane,
+      laneSource: written ? 'written' : 'module',
+      branches: fact.entry.candidates ?? [],
       chain: fact.steps,
       rules: fact.entry.rules,
       gaps,

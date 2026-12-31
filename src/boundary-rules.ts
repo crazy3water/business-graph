@@ -63,6 +63,13 @@ export interface BoundaryRule {
   identity?: string
   /** The chain the boundary belongs to. */
   chain?: string
+  /**
+   * The lane the boundary works in — who is answerable for it.
+   *
+   * A business fact: the team, the service or the component that owns the
+   * door. Written down here, never worked out.
+   */
+  lane?: string
   /** A title in the product's language. */
   title?: string
   /** One sentence about what the boundary does. */
@@ -122,6 +129,7 @@ export function describeBoundaryRule(rule: BoundaryRule): string {
   if (rule.scope) parts.push(`scope: ${rule.scope}`)
   if (rule.identity) parts.push(`identity: ${rule.identity}`)
   if (rule.chain) parts.push(`chain: ${rule.chain}`)
+  if (rule.lane) parts.push(`lane: ${rule.lane}`)
   if (rule.title) parts.push(`title: ${rule.title}`)
   return parts.join('  ·  ')
 }
@@ -158,6 +166,7 @@ function toRule(value: unknown, index: number, path: string): BoundaryRule {
   }
   if (typeof value.identity === 'string') rule.identity = value.identity
   if (typeof value.chain === 'string') rule.chain = value.chain
+  if (typeof value.lane === 'string') rule.lane = value.lane
   if (typeof value.title === 'string') rule.title = value.title
   if (typeof value.summary === 'string') rule.summary = value.summary
   return rule
@@ -199,6 +208,7 @@ export function renderRules(rules: BoundaryRule[]): string {
     }
     if (rule.identity) lines.push(`    identity: ${quote(rule.identity)}`)
     if (rule.chain) lines.push(`    chain: ${quote(rule.chain)}`)
+    if (rule.lane) lines.push(`    lane: ${quote(rule.lane)}`)
     if (rule.title) lines.push(`    title: ${quote(rule.title)}`)
     if (rule.summary) lines.push(`    summary: ${quote(rule.summary)}`)
   }

@@ -108,6 +108,14 @@ export interface SaveProfileInput {
   entryLine?: number
   /** The name of the definition behind the door. */
   entrySymbol?: string
+  /**
+   * The lane the door works in — who is answerable for it.
+   *
+   * A business fact: it names the team, the service or the component that
+   * owns the door. It is written down, never worked out. When it is empty
+   * the chain view falls back to the module the code lives in, and says so.
+   */
+  lane?: string
 }
 
 /** Filters accepted by {@link KnowledgeStore.queryProfiles}. */
@@ -309,6 +317,10 @@ export interface SaveProposalInput {
   reason?: string
   /** What the two stand on the way to each other: a table, a file, a topic. */
   via?: string
+  /** How the two talk to each other: rpc, mq, http, a table, a file. */
+  channel?: string
+  /** What happens when the call does not come back. */
+  retry?: string
   /** Where the relation was seen, as `file:line`. */
   evidence?: string[]
   /** Who wrote the proposal. */
@@ -392,6 +404,8 @@ interface ProposalRow {
   to_product: string
   reason: string
   via: string
+  channel: string
+  retry: string
   evidence: string
   status: string
   actor: string
@@ -415,6 +429,8 @@ function toProposal(row: ProposalRow): ChainLinkProposal {
     },
     reason: row.reason,
     via: row.via ?? '',
+    channel: row.channel ?? '',
+    retry: row.retry ?? '',
     evidence: parseJson<string[]>(row.evidence, []),
     status: (row.status as ProposalStatus) ?? 'pending',
     createdAt: new Date(row.created_at).toISOString(),
@@ -451,6 +467,7 @@ interface ProfileRow {
   entry_file: string | null
   entry_line: number | null
   entry_symbol: string | null
+  lane: string
   project_name?: string
 }
 
@@ -597,7 +614,7 @@ export class KnowledgeStore {
     const existing = this.db
       .prepare(
         `SELECT id, created_at, status, confirmed_at, locked, title, summary, product, rules,
-                entry_kind, entry_source, entry_file, entry_line, entry_symbol
+                entry_kind, entry_source, entry_file, entry_line, entry_symbol, lane
            FROM api_profiles
           WHERE project_id = ? AND method = ? AND path = ?`,
       )
@@ -617,6 +634,7 @@ export class KnowledgeStore {
           entry_file: string | null
           entry_line: number | null
           entry_symbol: string | null
+          lane: string
         }
       | undefined
 
@@ -651,6 +669,9 @@ export class KnowledgeStore {
     const entryFile = input.entryFile ?? existing?.entry_file ?? null
     const entryLine = input.entryLine ?? existing?.entry_line ?? null
     const entrySymbol = input.entrySymbol ?? existing?.entry_symbol ?? null
+    // The lane is a business fact about who answers for the door. A locked
+    // entry keeps it, and a person may always set it.
+    const lane = (input.lane ?? existing?.lane ?? '').trim()
 
     this.db
       .prepare(
@@ -658,8 +679,8 @@ export class KnowledgeStore {
            id, project_id, method, path, operation_id, title, summary, product,
            tags, status, rules, chain, candidates, dependencies, data_contract,
            coverage, source_refs, created_at, updated_at, confirmed_at,
-           entry_kind, entry_source, locked, entry_file, entry_line, entry_symbol
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+           entry_kind, entry_source, locked, entry_file, entry_line, entry_symbol, lane
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(project_id, method, path) DO UPDATE SET
            operation_id = excluded.operation_id,
            title = excluded.title,
@@ -681,7 +702,8 @@ export class KnowledgeStore {
            locked = excluded.locked,
            entry_file = excluded.entry_file,
            entry_line = excluded.entry_line,
-           entry_symbol = excluded.entry_symbol`,
+           entry_symbol = excluded.entry_symbol,
+           lane = excluded.lane`,
       )
       .run(
         id,
@@ -710,6 +732,7 @@ export class KnowledgeStore {
         entryFile,
         entryLine,
         entrySymbol,
+        lane,
       )
 
     this.syncEvidence(id, rules)
@@ -1188,15 +1211,17 @@ export class KnowledgeStore {
       .prepare(
         `INSERT INTO api_proposals (
            id, project_id, kind, from_method, from_path, from_product,
-           to_method, to_path, to_product, reason, via, evidence, status, actor,
-           created_at, decided_at
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+           to_method, to_path, to_product, reason, via, channel, retry,
+           evidence, status, actor, created_at, decided_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(project_id, from_method, from_path, to_method, to_path)
          DO UPDATE SET
            from_product = excluded.from_product,
            to_product = excluded.to_product,
            reason = excluded.reason,
            via = excluded.via,
+           channel = excluded.channel,
+           retry = excluded.retry,
            evidence = excluded.evidence,
            status = excluded.status,
            actor = excluded.actor,
@@ -1214,6 +1239,8 @@ export class KnowledgeStore {
         (input.to?.product ?? '').trim(),
         input.reason ?? '',
         input.via ?? '',
+        input.channel ?? '',
+        input.retry ?? '',
         JSON.stringify(input.evidence ?? []),
         status,
         input.actor ?? '',
@@ -1445,6 +1472,7 @@ export class KnowledgeStore {
       entryFile: row.entry_file ?? undefined,
       entryLine: row.entry_line ?? undefined,
       entrySymbol: row.entry_symbol ?? undefined,
+      lane: row.lane ?? '',
     }
   }
 

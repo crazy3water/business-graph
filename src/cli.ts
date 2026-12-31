@@ -31,6 +31,7 @@ import type { BusinessChain } from './chain.js'
 import { SEAM_CANDIDATE_LABELS } from './chain.js'
 import type { ChainView } from './chain-html.js'
 import { renderGraphHtml } from './html.js'
+import { renderWiringHtml } from './wiring-html.js'
 import { startChainServer } from './serve.js'
 import { KnowledgeStore } from './store.js'
 import { GraphService } from './service.js'
@@ -157,6 +158,7 @@ const VALUE_FLAGS = new Set([
   'at',
   'candidates',
   'chain',
+  'channel',
   'codegraph-bin',
   'codegraph-timeout',
   'contains',
@@ -174,6 +176,7 @@ const VALUE_FLAGS = new Set([
   'items',
   'kind',
   'label',
+  'lane',
   'limit',
   'line',
   'max-files',
@@ -187,6 +190,7 @@ const VALUE_FLAGS = new Set([
   'product',
   'project',
   'reason',
+  'retry',
   'rule-id',
   'scope',
   'via',
@@ -899,7 +903,7 @@ async function commandPropose(
 ): Promise<number> {
   const kind = positional[0] ?? 'link'
   const usage =
-    'usage: business-graph propose link <链 A> <链 B> [--reason <text>] [--via <table|file|topic>] [--evidence <file:line>]\n' +
+    'usage: business-graph propose link <链 A> <链 B> [--reason <text>] [--via <table|file|topic>] [--channel <rpc|mq|http>] [--retry <text>] [--evidence <file:line>]\n' +
     '       business-graph propose link <链> --from-method <METHOD> --from-path <PATH> --to-method <METHOD> --to-path <PATH> [--reason <text>]   (同一条链里的两步)'
   if (kind !== 'link') {
     throw new Error(usage)
@@ -925,6 +929,8 @@ async function commandPropose(
       toEntry: readEntryFlags(flags, 'to-method', 'to-path'),
       reason: flagString(flags, 'reason'),
       via: flagString(flags, 'via'),
+      channel: flagString(flags, 'channel'),
+      retry: flagString(flags, 'retry'),
       evidence: flagList(flags, 'evidence') ?? [],
       actor: flagString(flags, 'actor') ?? 'cli',
     })
@@ -936,6 +942,8 @@ async function commandPropose(
       `  to:   ${proposal.to.method} ${proposal.to.path}`,
       ...(proposal.reason ? [`  why:  ${proposal.reason}`] : []),
       ...(proposal.via ? [`  via:  ${proposal.via}`] : []),
+      ...(proposal.channel ? [`  how:  ${proposal.channel}`] : []),
+      ...(proposal.retry ? [`  when it does not come back: ${proposal.retry}`] : []),
       `  approve it with: business-graph approve ${proposal.id}`,
       ...result.warnings.map((warning) => `! ${warning}`),
     ]
@@ -1062,6 +1070,21 @@ async function commandServe(options: CliOptions, flags: Flags): Promise<number> 
     return renderGraphHtml(graph, {
       title: flagString(flags, 'title'),
       chains,
+      wiringUrl: 'wiring',
+    })
+  }
+
+  const renderWiring = async (): Promise<string> => {
+    const chainOptions = {
+      depth: flagNumber(flags, 'depth'),
+      live: flagSwitch(flags, 'live'),
+    }
+    const listed = await service.chains(root, chainOptions)
+    const proposals = await service.proposals(root, { status: 'all' })
+    return renderWiringHtml({
+      chains: listed.chains,
+      unchained: listed.unchained,
+      proposals: proposals.proposals,
     })
   }
 
@@ -1069,6 +1092,7 @@ async function commandServe(options: CliOptions, flags: Flags): Promise<number> 
     host: flagString(flags, 'host'),
     port: flagNumber(flags, 'port'),
     renderPage,
+    renderWiring,
     listProposals: async () => (await service.proposals(root, { status: 'all' })).proposals,
     propose: async (request) => {
       const result = await service.proposeLink(root, {
@@ -1078,15 +1102,52 @@ async function commandServe(options: CliOptions, flags: Flags): Promise<number> 
         toEntry: request.toEntry,
         reason: request.reason,
         via: request.via,
+        channel: request.channel,
+        retry: request.retry,
         evidence: request.evidence,
         actor: 'page',
       })
       return result.proposal
     },
+    decide: async (id, decision) => {
+      await service.decideProposals(root, [id], decision)
+    },
+    editChain: async (request) => {
+      if (request.action === 'set') {
+        await service.chainSet(root, {
+          name: request.chain,
+          title: request.title,
+          summary: request.summary,
+        })
+        return
+      }
+      const step = {
+        name: request.chain,
+        method: request.method ?? '',
+        path: request.path ?? '',
+      }
+      if (request.action === 'move') {
+        await service.chainMove(root, { ...step, to: request.to ?? 1 })
+        return
+      }
+      if (request.action === 'remove') {
+        await service.chainRemove(root, step)
+        return
+      }
+      await service.chainAdd(root, { ...step, at: request.at })
+    },
+    setLane: async (request) => {
+      service.describe(root, {
+        method: request.method,
+        path: request.path,
+        lane: request.lane,
+      })
+    },
     log: (message) => options.stderr(`${message}\n`),
   })
 
   options.stdout(`serving the chain view on ${server.url}\n`)
+  options.stdout(`the wiring desk is on ${server.url}wiring\n`)
   options.stdout('press ctrl-c to stop\n')
 
   await new Promise<void>((resolve) => {
@@ -1750,7 +1811,7 @@ async function commandDescribe(options: CliOptions, flags: Flags): Promise<numbe
     const path = flagString(flags, 'path')
     if (!method || !path) {
       throw new Error(
-        'usage: business-graph describe --method <METHOD> --path <PATH> [--chain <name>] [--title <text>] [--summary <text>]',
+        'usage: business-graph describe --method <METHOD> --path <PATH> [--chain <name>] [--title <text>] [--summary <text>] [--lane <name>]',
       )
     }
     const root = resolveRoot(context, options)
@@ -1765,6 +1826,7 @@ async function commandDescribe(options: CliOptions, flags: Flags): Promise<numbe
       chain: flagString(flags, 'chain'),
       title: flagString(flags, 'title'),
       summary: flagString(flags, 'summary'),
+      lane: flagString(flags, 'lane'),
     })
     const changed = Object.entries(result.changed)
       .filter(([, value]) => value)
@@ -1943,7 +2005,9 @@ function printHelp(options: CliOptions): void {
       '  写业务知识：',
       '  describe --method M --path P \\',
       '            [--chain <链名>] [--title <名字>] [--summary <一句话>]',
-      '                                        给入口起业务名，认领它属于哪条链',
+      '            [--lane <泳道>]',
+      '                                        给入口起业务名，认领它属于哪条链，',
+      '                                        说清谁负责这一步（泳道）',
       '  confirm --method M --path P \\',
       '         --decision <file:line> \\',
       '         --title <规则名> --statement <规则说明> --kind <kind>',
@@ -1972,6 +2036,7 @@ function printHelp(options: CliOptions): void {
       '  seams [--live]                       列出还没接上的入口对：它们可能是一件事的两半',
       '  propose link <链 A> <链 B>             申请把两条业务链连起来（等审批）',
       '           [--reason <为什么>] [--via <表|文件|topic>]',
+      '           [--channel <rpc|mq|http>] [--retry <重试策略>]',
       '           [--from-method M --from-path P]',
       '           [--to-method M --to-path P]  同一条链的两步也要点名，才知道谁在前',
       '  proposals [--status <s>] [--chain <name>]  列出连接申请',
@@ -1998,6 +2063,7 @@ function printHelp(options: CliOptions): void {
       '',
       '  输出：',
       '  serve [--port <n>]                    起一个本地页面，链上可点「连接」提交申请',
+      '                                         /wiring 是连线台：人工连接各条链并修改',
       '  list                                 列出已知入口',
       '  export [--out <dir>] [--term <term>] [--limit n] [--live]',
       '                                       导出 index.html / graph.json / paths.md',

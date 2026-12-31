@@ -269,6 +269,55 @@ line to approve or refuse them. `business-graph serve` serves that page live, an
 posts the request to the local server, so a decision made in another terminal shows up on the
 next reload.
 
+### Reading a chain three ways
+
+A chain answers three different questions, and the page shows all three:
+
+| View | The question it answers |
+| --- | --- |
+| **泳道流程图** — the swimlane | Who is answerable for each step, in which order, and where the code forks |
+| **交互时序图** — the sequence | How the steps talk to each other, over what, and what happens when nothing comes back |
+| **步骤与规则** — the steps and the rules | What is written down, next to the code it came from, and what is still unknown |
+
+The **lane** is the row a step is drawn in. A lane names the team, the service or the component
+that owns the door, and it is a business fact — so it is written down:
+
+```bash
+business-graph describe --method GET --path /api/monitor-rules --lane "监控服务"
+```
+
+When nobody wrote a lane down, the name of the file the code lives in is the closest thing the
+code can say: `monitor_rules.py` answers "who looks after this step" better than `backend/app`
+does. The view tells the two apart — a written lane stands on its own, a read one says
+`（按模块）`.
+
+The **sequence** shows what the code cannot: which call goes over the wire, and what happens when
+the answer does not arrive. Both are written down with the handover:
+
+```bash
+business-graph propose link 监控规则 模拟盘 --reason "规则命中后下单" \
+  --via user_data/monitor_rules --channel mq --retry "重试 3 次，每次隔 10 秒"
+```
+
+Every chain is a card that can be folded away, and there is a button that opens or closes all of
+them — a repository with thirty chains is readable again.
+
+### The wiring desk
+
+`business-graph serve` opens a second page at `/wiring`: the place where the chains are joined by
+hand. The export writes the same page as `wiring.html`.
+
+On the desk:
+
+- **Two chains are joined** — with the two steps that hand over, why they are one, and what they
+  hand over through (`via`, `channel`, `retry`). It submits a request; a person still decides.
+- **A chain is changed** — its name and its summary, the order of its steps, and a step taken out.
+- **A step is given its lane** — the row it is drawn in.
+- **A request is answered** — approved or refused, in the place where the question was asked.
+
+Nothing on the desk is written behind your back: every button posts to the local server, and the
+static page falls back to printing the command line to run.
+
 ## Judging a round, and knowing what is still dark
 
 Two pieces of the engine exist for the handover loop itself.
@@ -455,6 +504,8 @@ Subpath exports: `business-graph/model` for the graph types, `business-graph/htm
 
 - `index.html` — one self-contained page that draws the graph. No server, no build step, no
   dependencies; open it from disk.
+- `wiring.html` — the wiring desk: the page that joins the chains by hand. Its buttons print the
+  command line to run, because a static page has no server to talk to.
 - `graph.json` — the graph document, in the format described above.
 - `paths.md` — the path trace of one business term, as markdown (plus `paths.ndjson` for machines).
 

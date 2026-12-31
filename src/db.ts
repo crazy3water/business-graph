@@ -18,7 +18,7 @@ import { mkdirSync } from 'node:fs'
 import { dirname } from 'node:path'
 
 /** Current schema version. Bump this and append a migration below. */
-export const SCHEMA_VERSION = 10
+export const SCHEMA_VERSION = 11
 
 /** A single forward migration step. */
 export interface Migration {
@@ -252,6 +252,23 @@ export const MIGRATIONS: readonly Migration[] = [
       `ALTER TABLE api_profiles ADD COLUMN entry_kind TEXT NOT NULL DEFAULT 'http'`,
       `ALTER TABLE api_profiles ADD COLUMN entry_source TEXT NOT NULL DEFAULT 'codegraph'`,
       `ALTER TABLE api_profiles ADD COLUMN locked INTEGER NOT NULL DEFAULT 0`,
+    ],
+  },
+  {
+    version: 11,
+    name: 'lane-and-handover',
+    statements: [
+      // The lane a door works in — the team, the service or the component
+      // that is answerable for it. It is a business fact: it is written
+      // down, never worked out. When it is empty the chain view falls back
+      // to the module the code lives in, and says that it did.
+      `ALTER TABLE api_profiles ADD COLUMN lane TEXT NOT NULL DEFAULT ''`,
+      // How one door hands its result to the next one: rpc, mq, http, a
+      // table. And what happens when the call does not come back. Neither
+      // can be read from the code — only somebody who read it knows — so
+      // they are written down with the link, like the reason.
+      `ALTER TABLE api_proposals ADD COLUMN channel TEXT NOT NULL DEFAULT ''`,
+      `ALTER TABLE api_proposals ADD COLUMN retry TEXT NOT NULL DEFAULT ''`,
     ],
   },
   {

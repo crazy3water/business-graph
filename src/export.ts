@@ -16,6 +16,7 @@ import { join, resolve } from 'node:path'
 
 import { renderGraphHtml } from './html.js'
 import type { ChainView } from './chain-html.js'
+import { renderWiringHtml } from './wiring-html.js'
 import type { GraphDocument } from './model.js'
 import type { RuleKind } from './protocol.js'
 import type { EntryImpact, PathsResult } from './query.js'
@@ -46,6 +47,8 @@ export interface ExportOptions {
   title?: string
   /** The business chains of the project; the HTML page gains the chain axis. */
   chains?: ChainView
+  /** Write `wiring.html`, the page that joins the chains by hand. Defaults to true. */
+  wiring?: boolean
 }
 
 /** What an export produced. */
@@ -63,6 +66,7 @@ const DEFAULT_TITLE = '业务图谱 · Business Graph'
 
 /** The names of the files that are written. */
 const HTML_FILE = 'index.html'
+const WIRING_FILE = 'wiring.html'
 const JSON_FILE = 'graph.json'
 const MARKDOWN_FILE = 'paths.md'
 const NDJSON_FILE = 'paths.ndjson'
@@ -100,6 +104,9 @@ export function exportGraph(
         subtitle: `${graph.project.name} · ${graph.generatedAt}`,
         projectLabel: graph.project.name,
         chains: options.chains,
+        // The wiring desk sits next to the graph in the exported folder; the
+        // link only shows up when the desk is written as well.
+        ...(options.chains && options.wiring !== false ? { wiringUrl: WIRING_FILE } : {}),
       })
       const file = writeFile(outDir, HTML_FILE, 'html', html, warnings)
       if (file) files.push(file)
@@ -112,6 +119,26 @@ export function exportGraph(
     const json = `${JSON.stringify(graph, null, 2)}\n`
     const file = writeFile(outDir, JSON_FILE, 'graph', json, warnings)
     if (file) files.push(file)
+  }
+
+  // The wiring desk: the page a person uses to join the chains by hand. It
+  // carries its own copy of the chains, so it opens from disk; the buttons
+  // fall back to the command line when there is no server to talk to.
+  if (options.chains && options.wiring !== false) {
+    try {
+      const html = renderWiringHtml(
+        {
+          chains: options.chains.chains,
+          unchained: options.chains.unchained,
+          proposals: options.chains.proposals ?? [],
+        },
+        { title: options.title ? `${options.title} · 连线台` : undefined },
+      )
+      const file = writeFile(outDir, WIRING_FILE, 'html', html, warnings)
+      if (file) files.push(file)
+    } catch (error) {
+      warnings.push(`could not render ${WIRING_FILE}: ${message(error)}`)
+    }
   }
 
   return { outDir, files, warnings }

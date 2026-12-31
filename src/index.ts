@@ -116,8 +116,17 @@ export { renderGraphHtml } from './html.js'
 export type { HtmlOptions } from './html.js'
 export { renderChainViewHtml } from './chain-html.js'
 export type { ChainView } from './chain-html.js'
+export { renderSwimlane, renderSequence, lanesOf, seamInto } from './diagram.js'
+export { renderWiringHtml } from './wiring-html.js'
+export type { WiringView } from './wiring-html.js'
 export { startChainServer } from './serve.js'
-export type { ChainServer, ChainServerOptions, ProposalRequest } from './serve.js'
+export type {
+  ChainEditRequest,
+  ChainServer,
+  ChainServerOptions,
+  LaneRequest,
+  ProposalRequest,
+} from './serve.js'
 export { runCli } from './cli.js'
 export type { CliOptions } from './cli.js'
 export { buildAnalysisDigest, buildProfileDigest, DEFAULT_LABELS } from './digest.js'

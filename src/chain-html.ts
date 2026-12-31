@@ -1,17 +1,28 @@
 /**
- * The chain axis: the business chains of a project, one lane each.
+ * The chain axis: the business chains of a project, one card each.
  *
  * The graph view answers "what is connected to what". The chain view answers
  * "what is one thing": the entries of a business chain in the order the seams
  * give, the seam that joins two steps, the rules that were written down, and
  * the places where nothing is known yet.
  *
+ * One chain is read in three ways, and the reader picks:
+ *
+ * - the **swimlane** shows the order, the responsibility and the branches;
+ * - the **sequence** shows how the steps talk to each other — rpc, mq, and
+ *   what happens when the call does not come back;
+ * - the **steps and rules** shows what is written down about every step.
+ *
+ * Every chain is a card that can be folded away: a project with thirty chains
+ * is a wall otherwise.
+ *
  * The result is plain HTML — no script of its own, no network — so it can be
  * printed, archived, or read by anything that can read HTML.
  */
 
 import type { BusinessChain, ChainEntry, SeamCandidate } from './chain.js'
-import { SEAM_CANDIDATE_LABELS } from './chain.js'
+import { SEAM_CANDIDATE_LABELS, retryLabel } from './chain.js'
+import { renderSequence, renderSwimlane } from './diagram.js'
 import type { ChainLinkProposal } from './protocol.js'
 
 /** Everything the chain axis needs. */
@@ -63,6 +74,16 @@ function stepName(step: { title: string; method: string; path: string }): string
   return step.title || `${step.method} ${step.path}`
 }
 
+/** The lane of a step; an old graph may not have one. */
+function laneOf(step: BusinessChain['steps'][number]): string {
+  return step.lane || '未分泳道'
+}
+
+/** The branches of a step; an old graph may not have them. */
+function branchesOf(step: BusinessChain['steps'][number]): BusinessChain['steps'][number]['branches'] {
+  return step.branches ?? []
+}
+
 /** Render one step of a chain, with the seam that leads into the next one. */
 function renderStep(chain: BusinessChain, index: number): string {
   const step = chain.steps[index]
@@ -73,6 +94,7 @@ function renderStep(chain: BusinessChain, index: number): string {
     `<div class="step-head"><span class="http method-${escapeHtml(step.method.toLowerCase())}">${text(step.method)}</span>` +
       `<code class="step-path">${text(step.path)}</code>` +
       (step.title ? `<span class="step-name">${text(step.title)}</span>` : '') +
+      `<span class="step-lane">${text(laneOf(step))}${step.laneSource === 'module' ? '（按模块）' : ''}</span>` +
       `</div>`,
   )
   if (step.summary) lines.push(`<p class="step-summary">${text(step.summary)}</p>`)
@@ -82,6 +104,21 @@ function renderStep(chain: BusinessChain, index: number): string {
       const evidence = rule.evidence[0]
       const where = evidence ? ` <span class="rule-site">${text(evidence.file)}:${evidence.line}</span>` : ''
       lines.push(`<li><span class="rule-title">${text(rule.title)}</span>${where}<span class="rule-text">${text(rule.statement)}</span></li>`)
+    }
+    lines.push('</ul>')
+  }
+  const branches = branchesOf(step)
+  if (branches.length > 0) {
+    lines.push('<ul class="step-branches">')
+    for (const branch of branches.slice(0, 8)) {
+      lines.push(
+        `<li><code class="branch-site">${text(branch.file)}:${branch.line}</code>` +
+          `<span class="branch-kind">${text(branch.kind)}</span>` +
+          `<span class="branch-text">${text(branch.condition || branch.text)}</span></li>`,
+      )
+    }
+    if (branches.length > 8) {
+      lines.push(`<li class="chain-more">…还有 ${branches.length - 8} 个分支点</li>`)
     }
     lines.push('</ul>')
   }
@@ -109,8 +146,10 @@ function renderStep(chain: BusinessChain, index: number): string {
       const kind = SEAM_LABELS[seam.kind] ?? seam.kind
       const site = seam.site ? `<span class="seam-site">${text(seam.site.file)}:${seam.site.line}</span>` : ''
       const via = seam.via ? `<span class="seam-via">via ${text(seam.via)}</span>` : ''
+      const channel = seam.channel ? `<span class="seam-via">${text(seam.channel)}</span>` : ''
+      const retry = seam.retry ? `<span class="seam-via">${text(retryLabel(seam.retry))}</span>` : ''
       lines.push(
-        `<div class="seam seam-${escapeHtml(seam.kind)}"><span class="seam-kind">${text(kind)}</span>${site}${via}` +
+        `<div class="seam seam-${escapeHtml(seam.kind)}"><span class="seam-kind">${text(kind)}</span>${site}${via}${channel}${retry}` +
           `<span class="seam-status">${text(seam.status)}</span>` +
           `<p class="seam-detail">${text(seam.detail)}</p></div>`,
       )
@@ -130,6 +169,8 @@ function renderStep(chain: BusinessChain, index: number): string {
           '<div class="seam-write-row">' +
           '<input class="seam-reason" type="text" placeholder="这一步把什么交给了下一步？">' +
           '<input class="seam-via" type="text" placeholder="via 表 / 文件 / 主题（可不填）">' +
+          '<input class="seam-channel" type="text" placeholder="rpc / mq / http（可不填）">' +
+          '<input class="seam-retry" type="text" placeholder="重试策略（可不填）">' +
           '<button class="seam-write-btn" type="button">记下</button>' +
           '</div>' +
           '<span class="seam-msg" role="status"></span>' +
@@ -163,35 +204,84 @@ function renderConnect(chain: BusinessChain, others: BusinessChain[]): string {
     '">' +
     '<label class="chain-connect-label">连接到</label>' +
     `<select class="chain-select"><option value="">选择另一条业务链…</option>${options}</select>` +
+    '<input class="chain-connect-reason" type="text" placeholder="为什么是一条链？（可不填）">' +
+    '<input class="chain-connect-channel" type="text" placeholder="rpc / mq（可不填）">' +
     '<button class="chain-connect-btn" type="button">连接</button>' +
     '<span class="chain-msg" role="status"></span>' +
     '</div>'
   )
 }
 
-/** Render one chain as a lane. */
-function renderChain(chain: BusinessChain, others: BusinessChain[]): string {
+/**
+ * Render one chain as a card with the three ways of reading it.
+ *
+ * The card is a `details` element: a project with many chains would be a wall
+ * otherwise, and the reader decides which ones to open.
+ */
+function renderChain(chain: BusinessChain, others: BusinessChain[], index: number): string {
   const lines: string[] = []
   const steps = chain.steps.length
   const seams = chain.seams.length
-  lines.push('<article class="chain-lane">')
+  const lanes = [...new Set(chain.steps.map((step) => laneOf(step)))]
+  const rules = chain.steps.reduce((total, step) => total + step.rules.length, 0)
+  const branches = chain.steps.reduce((total, step) => total + branchesOf(step).length, 0)
+  const id = `chain-${index}`
+
+  lines.push('<details class="chain-card" id="' + id + '">')
   lines.push(
-    `<header class="chain-head"><h2>${text(chain.title || chain.name)}</h2>` +
-      `<span class="chain-meta">${steps} 步 · ${seams} 缝${
+    `<summary class="chain-head"><h2>${text(chain.title || chain.name)}</h2>` +
+      `<span class="chain-meta">${steps} 步 · ${lanes.length} 泳道 · ${seams} 缝 · ${rules} 规则${branches > 0 ? ` · ${branches} 分支` : ''}${
         chain.composed ? ' · 顺序已写定' : ''
-      }</span></header>`,
+      }</span></summary>`,
   )
   if (chain.summary) lines.push(`<p class="chain-desc">${text(chain.summary)}</p>`)
   lines.push(renderConnect(chain, others))
-  lines.push('<ol class="chain-steps">')
-  for (let index = 0; index < steps; index += 1) {
-    lines.push(renderStep(chain, index))
+
+  // The three ways of reading the chain. The radio buttons switch between the
+  // panels without a line of script: the panel is shown when the radio of its
+  // own name is checked.
+  lines.push(
+    '<div class="chain-views">' +
+      `<input class="chain-tab-input tab-swim" type="radio" name="${id}-view" id="${id}-swim" checked>` +
+      `<input class="chain-tab-input tab-seq" type="radio" name="${id}-view" id="${id}-seq">` +
+      `<input class="chain-tab-input tab-rules" type="radio" name="${id}-view" id="${id}-rules">` +
+      '<div class="chain-tab-labels">' +
+      `<label for="${id}-swim">泳道流程图</label>` +
+      `<label for="${id}-seq">交互时序图</label>` +
+      `<label for="${id}-rules">步骤与规则</label>` +
+      '</div>',
+  )
+
+  // The swimlane: order, responsibility, branches.
+  const swim = renderSwimlane(chain, `${id}-swim`)
+  lines.push(
+    `<div class="chain-tab-panel tab-panel-swim">${swim || '<p class="chain-empty">这条链还没有步骤。</p>'}</div>`,
+  )
+  if (lanes.length > 1) {
+    lines.push(
+      `<p class="chain-lanes">${lanes
+        .map((lane) => `<span class="chain-lane-chip">${text(lane)}</span>`)
+        .join('')}</p>`,
+    )
   }
-  lines.push('</ol>')
+
+  // The sequence: how the steps talk to each other.
+  const sequence = renderSequence(chain, `${id}-seq`)
+  lines.push(
+    `<div class="chain-tab-panel tab-panel-seq">${sequence || '<p class="chain-empty">这条链还没有步骤。</p>'}</div>`,
+  )
+
+  // The steps and the rules: everything that is written down.
+  lines.push('<div class="chain-tab-panel tab-panel-rules"><ol class="chain-steps">')
+  for (let index2 = 0; index2 < steps; index2 += 1) {
+    lines.push(renderStep(chain, index2))
+  }
+  lines.push('</ol></div>')
+  lines.push('</div>')
   for (const gap of chain.gaps) {
     lines.push(`<p class="chain-gap">${text(gap.message)}</p>`)
   }
-  lines.push('</article>')
+  lines.push('</details>')
   return lines.join('')
 }
 
@@ -262,6 +352,8 @@ function renderProposals(proposals: ChainLinkProposal[]): string {
           ` <span class="prop-to">→</span> <b>${text(to)}</b> <code>${text(proposal.to.method)} ${text(proposal.to.path)}</code></p>` +
           (proposal.reason ? `<p class="prop-reason">${text(proposal.reason)}</p>` : '') +
           (proposal.via ? `<p class="prop-via">via ${text(proposal.via)}</p>` : '') +
+          (proposal.channel ? `<p class="prop-via">${text(proposal.channel)}</p>` : '') +
+          (proposal.retry ? `<p class="prop-via">${text(retryLabel(proposal.retry))}</p>` : '') +
           (command ? `<p class="prop-action"><code>${text(command)}</code></p>` : '') +
           '</li>',
       )
@@ -294,6 +386,10 @@ export function renderChainViewHtml(view: ChainView): string {
   lines.push(`<span class="chain-stat"><b>${unchained.length}</b> 个接口还没归链</span>`)
   lines.push(`<span class="chain-stat"><b>${candidates.length}</b> 对接口还没接上</span>`)
   lines.push(`<span class="chain-stat"><b>${proposals.filter((p) => p.status === 'pending').length}</b> 个连接待审批</span>`)
+  lines.push(
+    '<span class="chain-fold"><button type="button" class="chain-fold-btn" data-chain-fold="open">全部展开</button>' +
+      '<button type="button" class="chain-fold-btn" data-chain-fold="close">全部收起</button></span>',
+  )
   lines.push('</div>')
 
   if (chains.length === 0) {
@@ -302,10 +398,10 @@ export function renderChainViewHtml(view: ChainView): string {
         '<code>business-graph analyze GET /api/alerts --product 监控规则 --title "读取监控规则"</code></p>',
     )
   }
-  for (const chain of chains) {
+  chains.forEach((chain, index) => {
     const others = chains.filter((other) => other.name !== chain.name)
-    lines.push(renderChain(chain, others))
-  }
+    lines.push(renderChain(chain, others, index))
+  })
 
   if (unchained.length > 0) {
     const items = unchained
