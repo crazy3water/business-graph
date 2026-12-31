@@ -202,6 +202,23 @@ export interface SeamCandidate {
   status: 'candidate' | 'confirmed'
   /** The products the two entries belong to today. */
   products: { from: string; to: string }
+  /**
+   * The request that would answer this candidate.
+   *
+   * A person runs it on the command line; an agent calls the same thing
+   * through the plugin. Both read it from here, so neither has to work out
+   * which two entries the candidate is about.
+   */
+  proposal?: {
+    /** The chain that comes first. */
+    from: string
+    /** The chain that comes after. */
+    to: string
+    /** The step that hands the result over. */
+    from_entry: { method: string; path: string }
+    /** The step that picks the result up. */
+    to_entry: { method: string; path: string }
+  }
 }
 
 /**
@@ -845,6 +862,30 @@ export async function buildSeamCandidates(
     product: (fact.entry.product ?? '').trim(),
   })
 
+  /**
+   * The request that would join the two entries.
+   *
+   * Two entries that belong to no chain yet cannot be joined by a request —
+   * they need a chain first. Two entries that are in one chain are joined by
+   * naming both of them.
+   */
+  const proposalBetween = (
+    left: EntryFacts,
+    right: EntryFacts,
+  ): { proposal?: SeamCandidate['proposal'] } => {
+    const from = (left.entry.product ?? '').trim()
+    const to = (right.entry.product ?? '').trim()
+    if (!from || !to) return {}
+    return {
+      proposal: {
+        from,
+        to,
+        from_entry: { method: left.entry.method, path: left.entry.path },
+        to_entry: { method: right.entry.method, path: right.entry.path },
+      },
+    }
+  }
+
   const push = (candidate: SeamCandidate): void => {
     if (seen.has(candidate.id)) return
     if (wasRefused(candidate.from, candidate.to)) return
@@ -898,6 +939,12 @@ export async function buildSeamCandidates(
         ...(code?.seam.site ? { site: code.seam.site } : {}),
         status: 'candidate',
         products: { from: chain.name, to: chain.name },
+        proposal: {
+          from: chain.name,
+          to: chain.name,
+          from_entry: { method: from.method, path: from.path },
+          to_entry: { method: to.method, path: to.path },
+        },
       })
     }
   }
@@ -922,6 +969,7 @@ export async function buildSeamCandidates(
         from: (from.entry.product ?? '').trim(),
         to: (to.entry.product ?? '').trim(),
       },
+      ...(proposalBetween(from, to)),
     })
   }
 
@@ -982,6 +1030,7 @@ export async function buildSeamCandidates(
           from: (left.entry.product ?? '').trim(),
           to: (right.entry.product ?? '').trim(),
         },
+        ...(proposalBetween(left, right)),
       })
     }
   }

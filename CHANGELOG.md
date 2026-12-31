@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.1] - 2026-12-31
+
+Every candidate carries the request that would answer it.
+
+### Added
+
+- **`SeamCandidate.proposal`** — the request that joins the two entries of a
+  candidate: the two chains, the two entries, ready to be sent. A person runs
+  it on the command line, an agent calls the same thing through the plugin,
+  and neither has to work out which two entries the candidate is about.
+
 ## [0.6.0] - 2026-12-31
 
 What one step of a chain hands to the next can be written down. Writing a

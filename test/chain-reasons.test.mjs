@@ -90,6 +90,13 @@ describe('the handover between two steps of a written chain', () => {
       assert.match(asked[0].reason, /顺序是写定的/)
       // The answer is written next to the question.
       assert.match(asked[0].action, /propose link "订单"/)
+      // And the request itself is carried along, ready to be sent.
+      assert.deepEqual(asked[0].proposal, {
+        from: '订单',
+        to: '订单',
+        from_entry: { method: 'POST', path: '/api/orders' },
+        to_entry: { method: 'GET', path: '/api/orders' },
+      })
       assert.match(asked[0].action, /--from-method POST/)
       assert.match(asked[0].action, /--to-method GET/)
     } finally {
