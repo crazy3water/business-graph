@@ -189,7 +189,10 @@ export class CodeGraph {
     for (const row of rows) {
       const node = ((row as Record<string, unknown>)?.node ?? {}) as Record<string, unknown>
       const parsed = parseRoute(node)
-      if (parsed) routes.push(parsed)
+      // A route a test file declares is a fixture of that test, not a door the
+      // product opens. Keeping it would let a test shadow the real handler of
+      // the same path.
+      if (parsed && !looksLikeTest(parsed.file)) routes.push(parsed)
     }
     this.routeCache.set(projectRoot, { at: Date.now(), value: routes })
     return routes
