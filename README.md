@@ -38,6 +38,23 @@ Two things make that possible, and they are the whole idea:
   was read from. The business chain and the code chain are two views of one thing, not two documents
   that drift apart.
 
+## Where this goes next
+
+The scenario the project is scoped to today is **handover**. The graph underneath it is not scoped
+that way, and the four directions that grow out of it are cheap because the edges are already
+there:
+
+| Direction | What the graph holds today | What is missing |
+| --- | --- | --- |
+| **Locating the change** — given a feature or a rule, find the entries, symbols and decisions behind it | `rule_evidenced_at_decision` / `_symbol`, `entry_invokes_symbol`, `symbol_calls_symbol` — the trace is in the graph | nothing; this is what `business_paths` walks today |
+| **Impact of a change** — change this rule, what moves? | `rule_depends_on_rule`, `capability_served_by_entry`, `entry_reads_resource` / `entry_writes_resource` | the dependency edges are only as good as the rules somebody confirmed; **no test mapping** yet |
+| **Assessment signals** — how big is this, and where | the files of the call chain, the number of decision points per entry | **change frequency** (the graph holds no git history) and **test coverage** (no test → entry mapping) |
+| **One graph, two jobs** — handover keeps the knowledge, iteration spends it | handover and assessment read the same nodes; a second graph would double the bookkeeping | — |
+
+Two of the missing pieces are **data, not features**: git history per file, and a test → entry map.
+Captured once, they turn a family of questions into lookups. The tempting third piece — a score that
+tells you how much work a requirement is — should wait until somebody has asked for a score twice.
+
 ## Sixty seconds
 
 ```bash

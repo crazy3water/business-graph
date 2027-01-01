@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.8.4] - 2027-01-01
+
+The README now says where the project goes next, and what the graph already carries for it.
+
+### Added
+- README.md / README.zh-CN.md: a "Where this goes next" section — the four directions that grow out of
+  the graph (locating the change, impact of a change, assessment signals, one graph two jobs), with an
+  honest column for what the graph does not hold yet: git history and a test → entry mapping.
+
 ## [0.8.3] - 2027-01-01
 
 The README now says what the tool is *for*, not only what it does.

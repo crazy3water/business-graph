@@ -1,6 +1,6 @@
 {
   "name": "business-graph",
-  "version": "0.8.3",
+  "version": "0.8.4",
   "description": "A tool for the agent: explain a product's business interaction chain in minutes, and bind that business chain to the code chain it lives in. Every rule carries the file and the line it was read from.",
   "type": "module",
   "license": "MIT",
