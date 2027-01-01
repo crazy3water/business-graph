@@ -412,6 +412,8 @@ The package is on [npm](https://www.npmjs.com/package/business-graph) and on
 picks a new release up within minutes — ask it to catch up with `curl -X PUT
 https://registry.npmmirror.com/business-graph/sync`.
 
+If it saved you an afternoon, a star helps the next person find it.
+
 ### Talking to CodeGraph
 
 The CLI is found on the `PATH` by the name `codegraph`. Two settings move it:

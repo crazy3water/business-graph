@@ -261,6 +261,8 @@ cd /path/to/your-repo && codegraph init
 国内默认走 npm 镜像，几分钟内能跟上；想让它快点同步：
 `curl -X PUT https://registry.npmmirror.com/business-graph/sync`。
 
+如果它替你省下了一个下午，点个 star 能帮下一个人找到它。
+
 ### 和 CodeGraph 说话
 
 命令行按名字 `codegraph` 在 `PATH` 上找。两个设置能动它：
