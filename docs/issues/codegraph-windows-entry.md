@@ -2,6 +2,7 @@
 Title: On Windows there is no codegraph.exe, so another program cannot spawn you by name
 Repo:  colbymchenry/codegraph
 File:  gh issue create --repo colbymchenry/codegraph --title "On Windows there is no codegraph.exe, so another program cannot spawn you by name" --body-file docs/issues/codegraph-windows-entry.md
+Filed: https://github.com/colbymchenry/codegraph/issues/4074
 -->
 
 ### What happens

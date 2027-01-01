@@ -2,6 +2,7 @@
 Title: The CodeGraph CLI is spawned by name, so nothing works on Windows
 Repo:  crazy3water/business-graph
 File:  gh issue create --repo crazy3water/business-graph --title "The CodeGraph CLI is spawned by name, so nothing works on Windows" --body-file docs/issues/windows-codegraph-spawn.md
+Filed: https://github.com/crazy3water/business-graph/issues/1
 -->
 
 ### What happens
@@ -48,7 +49,8 @@ No batch file, no shell, and the arguments arrive exactly as they were given.
 
 ### Status
 
-Fixed in `8a1f1f3` — *fix(windows): start the CodeGraph CLI the way Windows installs it*.
+Fixed in `0.2.1` (commit `8a1f1b3`) — *fix(windows): start the CodeGraph CLI the way Windows
+installs it*. `0.1.0` and `0.2.0` are the affected versions.
 
 The plan lives in `src/spawn.ts`, and `test/spawn.test.mjs` covers the Windows paths: the entry
 of the installed package, an explicit `.js` entry, a native `.exe`, and the shell fallback for a
