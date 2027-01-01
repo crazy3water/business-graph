@@ -1,13 +1,41 @@
 # business-graph
 
-> Bind product language to code: an entry knows the rules that belong to it, a rule knows the
-> decision in the code that expresses it, and the decision belongs to a symbol in the call chain.
+> **Bind product rules to code.** Every rule in the graph carries the file and the line it was read
+> from, so an agent answers *"what does this feature actually do"* from evidence instead of from a
+> guess — and a product can change hands without the rules dying with the person who knew them.
+
+[中文说明](README.zh-CN.md) · [npm](https://www.npmjs.com/package/business-graph) ·
+[DSH plugin](https://github.com/crazy3water/dsh-business-graph) ·
+[plugin market](https://github.com/awesome-dsh-plugin/awesome-dsh-plugin) ·
+[CodeGraph](https://github.com/colbymchenry/codegraph), the index it reads
+
+![A business chain read as a swimlane: the trading desk, two steps, the branches of each](docs/images/chain-swimlane.png)
 
 `business-graph` is the engine behind the business graph. It is a library and a command line tool;
 it knows nothing about any harness, GUI or IDE. The DSH plugin
 ([`dsh-business-graph`](https://github.com/crazy3water/dsh-business-graph)) is one way to look at the
 graph it produces — the command line and the exported `index.html` are the other two, and none of
 them is the core.
+
+## Sixty seconds
+
+```bash
+npm i -g business-graph @colbymchenry/codegraph
+
+cd /path/to/your-repo && codegraph init                     # index the code
+business-graph init --project /path/to/your-repo             # register the repo
+business-graph analyze --all --project /path/to/your-repo    # read the chains and the branches
+business-graph export --project /path/to/your-repo --out ./bg # draw it: open bg/index.html
+```
+
+The exported page is the graph: every entry, every rule with the line it came from, every branch the
+code takes, and the chains the entries belong to.
+
+![The graph of a small product: three entries, six rules, ten branches](docs/images/graph-view.png)
+
+A runnable example lives in [`examples/trading-desk`](examples/trading-desk) — four files, three
+endpoints, six business rules and two chains. The commands that turn it into the picture above are
+in [its README](examples/trading-desk/README.md).
 
 ## What it solves
 

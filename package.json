@@ -1,7 +1,7 @@
 {
   "name": "business-graph",
-  "version": "0.8.1",
-  "description": "Bind product knowledge to code: a graph of entries, rules, decisions and symbols, so that a change can be traced before it is written.",
+  "version": "0.8.2",
+  "description": "Business map over code: every product rule carries the file and the line it was read from, so an agent answers with evidence and a team can hand the product over.",
   "type": "module",
   "license": "MIT",
   "engines": {
@@ -33,7 +33,10 @@
     "README.md",
     "CHANGELOG.md",
     "ROADMAP.md",
-    "LICENSE"
+    "LICENSE",
+    "README.zh-CN.md",
+    "docs/images",
+    "examples"
   ],
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
@@ -44,9 +47,16 @@
   },
   "keywords": [
     "codegraph",
+    "code-graph",
     "business-graph",
+    "knowledge-graph",
+    "static-analysis",
+    "business-logic",
+    "requirements-tracing",
     "product-knowledge",
-    "requirements"
+    "codebase-map",
+    "ai-agents",
+    "developer-tools"
   ],
   "devDependencies": {
     "@types/node": "^24.0.0",

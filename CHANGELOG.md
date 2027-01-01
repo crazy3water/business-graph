@@ -7,6 +7,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.8.2] - 2027-01-01
+
+The repository now says what it is, in the places people look for it.
+
+### Added
+
+- **A Chinese README** (`README.zh-CN.md`) — the whole thing, not a summary:
+  the model, the boundary rules, the chains, the seams, the wiring desk, the
+  honest limits.
+- **A runnable example** (`examples/trading-desk`) — six files, three entries,
+  six rules, two chains, and the commands that turn it into the picture in the
+  README.
+- **Two pictures** (`docs/images/`) — the graph as the reader sees it, and one
+  chain read as a swimlane.
+
+### Changed
+
+- **The package says what it does** — the description on npm now names the
+  thing ("business map over code"), and the keywords name the fields it is
+  found in.
+
 ## [0.8.1] - 2026-12-31
 
 ### Fixed
