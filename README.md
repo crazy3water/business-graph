@@ -1,8 +1,8 @@
 # business-graph
 
-> **Bind product rules to code.** Every rule in the graph carries the file and the line it was read
-> from, so an agent answers *"what does this feature actually do"* from evidence instead of from a
-> guess — and a product can change hands without the rules dying with the person who knew them.
+> **A tool for the agent.** It lets an AI explain a product's business interaction chain in minutes,
+> and binds that business chain to the chain of code it lives in — every rule carrying the file and
+> the line it was read from.
 
 [中文说明](README.zh-CN.md) · [npm](https://www.npmjs.com/package/business-graph) ·
 [DSH plugin](https://github.com/crazy3water/dsh-business-graph) ·
@@ -16,6 +16,27 @@ it knows nothing about any harness, GUI or IDE. The DSH plugin
 ([`dsh-business-graph`](https://github.com/crazy3water/dsh-business-graph)) is one way to look at the
 graph it produces — the command line and the exported `index.html` are the other two, and none of
 them is the core.
+
+## What it is for
+
+The agent is the reader. Three things it can do with the graph that it cannot do without it:
+
+| | Without it | With it |
+| --- | --- | --- |
+| **Handover** — a new engineer, or a fresh session, asks "how does this actually work?" | Re-read the code and guess; the answer depends on who is asked | The chain, its steps, and the rules someone already confirmed — each with `file:line` |
+| **Understanding a process** — "what does the order flow do, step by step?" | Read eight files to reconstruct the order | The swimlane: who owns each step, in what order, where the code forks, and what each step hands to the next |
+| **Assessment while iterating** — "if we change this business point, what else moves?" | Remember what was said last time, and hope it still holds | Read off the recorded rules and the recorded handovers: the chain that moves, the entries it touches |
+
+Two things make that possible, and they are the whole idea:
+
+- **The business chain is written down as a chain of doors.** A step is an entry — a route, an RPC
+  service, a queue consumer, a scheduled job — and it carries a lane (who is answerable for it), the
+  places the code forks, and what it hands to the next step. A chain can be read three ways: as a
+  **swimlane**, as a **sequence**, and as **steps and rules**.
+- **Every step is bound to the code chain behind it.** The call chain is real — it comes from the
+  CodeGraph index, with file, line and role — and every rule is stored together with the line it
+  was read from. The business chain and the code chain are two views of one thing, not two documents
+  that drift apart.
 
 ## Sixty seconds
 

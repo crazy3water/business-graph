@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.8.3] - 2027-01-01
+
+The README now says what the tool is *for*, not only what it does.
+
+### Changed
+- README.md / README.zh-CN.md: lead with the purpose — a tool for the agent, which explains a product's
+  business interaction chain in minutes and binds that chain to the code chain behind it — and state the
+  three uses it serves: handover, understanding a process, and systematic assessment while iterating.
+- The opening line no longer claims the tool decides anything about the product; the handover scenario
+  is now one of three uses, not the whole story.
+
 ## [0.8.2] - 2027-01-01
 
 The repository now says what it is, in the places people look for it.
